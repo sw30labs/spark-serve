@@ -1405,7 +1405,7 @@ struct MainView: View {
                 Text("Overview").tag("overview")
                 Text("NVIDIA DGX Spark").tag("models")
                 Text("AMD Strix Halo").tag("strix")
-                Text("MacOS").tag("macos")
+                Text("Mac-Studio").tag("macos")
             }
             .pickerStyle(.segmented)
             Divider()

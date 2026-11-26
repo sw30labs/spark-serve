@@ -617,7 +617,7 @@ struct MacOSMenuSection: View {
     var body: some View {
         if store.configured {
             Divider()
-            Menu(store.busyAction.map { "MacOS · \($0)…" } ?? "MacOS") {
+            Menu(store.busyAction.map { "Mac-Studio · \($0)…" } ?? "Mac-Studio") {
                 if store.servers.isEmpty { Text("No Splash cards") }
                 ForEach(store.servers) { server in
                     Button(menuTitle(server)) { store.start(server.id) }
