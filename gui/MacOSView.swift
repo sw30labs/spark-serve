@@ -112,7 +112,9 @@ enum MacOSFacts {
     }
 }
 
-final class MacOSStore: ObservableObject {
+class MacOSStore: ObservableObject {
+    /// CLI section: `macos` (this Mac Studio) or `macmini` (the Mac mini over SSH).
+    let section: String
     @Published var models: [ModelEntry] = []
     @Published private(set) var site: MacOSSite?
     @Published private(set) var configured = false
@@ -144,7 +146,8 @@ final class MacOSStore: ObservableObject {
         let host: String
     }
 
-    init(poll: Bool = false) {
+    init(poll: Bool = false, section: String = "macos") {
+        self.section = section
         home = SparkServePaths.home()
         cliPath = home?.appendingPathComponent("spark-serve").path ?? ""
         guard poll else { return }
@@ -181,8 +184,8 @@ final class MacOSStore: ObservableObject {
         refreshing = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let models = self.decode(["macos", "list", "--json"], as: [ModelEntry].self)
-            let site = models == nil ? nil : self.decode(["macos", "status", "--json"], as: MacOSSite.self)
+            let models = self.decode([section, "list", "--json"], as: [ModelEntry].self)
+            let site = models == nil ? nil : self.decode([section, "status", "--json"], as: MacOSSite.self)
             DispatchQueue.main.async {
                 self.refreshing = false
                 if let models { self.models = models }
@@ -208,18 +211,18 @@ final class MacOSStore: ObservableObject {
         guard let server = server(id), server.phase == "ready", server.port != MacOSFacts.reservedPort,
               let url = server.url, !url.isEmpty else { return nil }
         if let port = URL(string: url)?.port, port == MacOSFacts.reservedPort { return nil }
-        return ["macos", "use", id, "--hermes-target", target.rawValue, "--json"]
+        return [section, "use", id, "--hermes-target", target.rawValue, "--json"]
     }
 
     func start(_ id: String) {
         guard let server = server(id), MacOSFacts.canStart(server) else { return }
-        perform("Starting \(server.label)", ["macos", "up", id], isStart: true)
+        perform("Starting \(server.label)", [section, "up", id], isStart: true)
     }
 
     func stop(_ id: String) {
         guard let server = server(id) else { return }
         let title = "Stopping \(server.label)"
-        let args = ["macos", "stop", id]
+        let args = [section, "stop", id]
         if busyIsStart, let running, running.isRunning {
             log("  abandoning: \(busyAction ?? "start")")
             cancelled = true
@@ -237,13 +240,13 @@ final class MacOSStore: ObservableObject {
         didReportHermes = false
         pendingHermes = PendingHermes(title: target.title, host: server.host)
         log("  connecting \(target.title) to \(server.host)…")
-        perform("Connecting \(target.title)", ["macos", "use", id, "--hermes-target", target.rawValue, "--json"], isStart: false)
+        perform("Connecting \(target.title)", [section, "use", id, "--hermes-target", target.rawValue, "--json"], isStart: false)
     }
 
     func showLogs(_ id: String) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let (out, code) = self.run(["macos", "logs", id, "--lines", "120", "--json"])
+            let (out, code) = self.run([section, "logs", id, "--lines", "120", "--json"])
             let last = out.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
             let logs = code == 0 ? try? JSONDecoder().decode(MacOSLogs.self, from: Data(last.utf8)) : nil
             DispatchQueue.main.async {
@@ -441,7 +444,7 @@ struct MacOSView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: "desktopcomputer")
-                Text(title.isEmpty ? "Mac Studio" : title).font(.headline)
+                Text(title.isEmpty ? (store.section == "macmini" ? "Mac mini" : "Mac Studio") : title).font(.headline)
                 Spacer()
                 if let host = store.site?.host {
                     Text("\(host) · splash").font(.caption).foregroundStyle(.secondary)
@@ -451,7 +454,7 @@ struct MacOSView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if store.site == nil {
-                Text(store.configured ? "Waiting for Splash…" : "No [macos] section in models.toml.")
+                Text(store.configured ? "Waiting for Splash…" : "No [\(store.section)] section in models.toml.")
                     .foregroundStyle(.secondary)
             }
             if let error = store.lastError, store.site == nil {
@@ -642,4 +645,10 @@ struct MacOSMenuSection: View {
         if let blocker = MacOSFacts.blocker(server) { return "\(server.label) — \(blocker)" }
         return "\(server.label) · :\(server.port)"
     }
+}
+
+
+/// Santi's Mac mini, driven with `spark-serve macmini …` (SSH from this Mac). Same view and JSON as the Mac Studio tab.
+final class MacMiniStore: MacOSStore {
+    init(poll: Bool = false) { super.init(poll: poll, section: "macmini") }
 }

@@ -1219,6 +1219,7 @@ struct SparkServeApp: App {
     // One Strix store for the window and the menu bar, read even with no window open.
     @StateObject private var strix = StrixStore(poll: true)
     @StateObject private var macos = MacOSStore(poll: true)
+    @StateObject private var macmini = MacMiniStore(poll: true)
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
@@ -1227,6 +1228,7 @@ struct SparkServeApp: App {
                 .environmentObject(runner)
                 .environmentObject(strix)
                 .environmentObject(macos)
+                .environmentObject(macmini)
                 .frame(minWidth: 900, minHeight: 660)
         }
         .windowStyle(.titleBar)
@@ -1397,6 +1399,7 @@ struct MainView: View {
     @State private var selectedTab = "overview"
     @EnvironmentObject var strix: StrixStore
     @EnvironmentObject var macos: MacOSStore
+    @EnvironmentObject var macmini: MacMiniStore
 
     var body: some View {
         VStack(spacing: 12) {
@@ -1406,6 +1409,7 @@ struct MainView: View {
                 Text("NVIDIA DGX Spark").tag("models")
                 Text("AMD Strix Halo").tag("strix")
                 Text("Mac-Studio").tag("macos")
+                Text("Mac-mini").tag("macmini")
             }
             .pickerStyle(.segmented)
             Divider()
@@ -1415,6 +1419,8 @@ struct MainView: View {
                 StrixView(store: strix)
             } else if selectedTab == "macos" {
                 MacOSView(store: macos)
+            } else if selectedTab == "macmini" {
+                MacOSView(store: macmini)
             } else {
               ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -1442,8 +1448,8 @@ struct MainView: View {
         }
         .padding(16)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ActivityTicker(items: TickerFacts.items(runner.logEntries, strix.logEntries, macos.logEntries),
-                           history: TickerFacts.history(runner.logEntries, strix.logEntries, macos.logEntries))
+            ActivityTicker(items: TickerFacts.items(runner.logEntries, strix.logEntries, macos.logEntries + macmini.logEntries),
+                           history: TickerFacts.history(runner.logEntries, strix.logEntries, macos.logEntries + macmini.logEntries))
         }
         .confirmationDialog("Cancel active YuE renders and stop?", isPresented: $confirmCancelJobs) {
             Button("Cancel renders and stop", role: .destructive) { runner.stop(cancelJobs: true) }
@@ -2000,6 +2006,7 @@ enum ModelCardFacts {
         case "strix", "strix-service": return "Strix Halo"
         case "strix-cluster": return "2 Strix Halos"
         case "macos": return "Mac Studio"
+        case "macmini": return "Mac mini"
         default: return nil
         }
     }
