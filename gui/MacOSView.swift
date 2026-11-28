@@ -132,6 +132,7 @@ class MacOSStore: ObservableObject {
     private var timer: Timer?
     private var refreshing = false
     private var refreshQueued = false
+    private var refreshErrorText: String?
     private var viewers = 0
     private var running: Process?
     private var lineBuffer = Data()
@@ -184,17 +185,22 @@ class MacOSStore: ObservableObject {
         refreshing = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let models = self.decode([section, "list", "--json"], as: [ModelEntry].self)
-            let site = models == nil ? nil : self.decode([section, "status", "--json"], as: MacOSSite.self)
+            // Publish the catalog as soon as `list` answers; `status` can SSH to another Mac and be slow.
+            let listed = self.decode([section, "list", "--json"], as: [ModelEntry].self)
+            DispatchQueue.main.async {
+                switch listed {
+                case .success(let models): self.models = models; self.configured = true; self.clearRefreshError()
+                case .failure(let error): self.noteRefreshError("Could not read the \(self.section) card list: \(error)")
+                }
+            }
+            var status: Result<MacOSSite, RefreshFailure>?
+            if case .success = listed { status = self.decode([section, "status", "--json"], as: MacOSSite.self, timeout: 60) }
             DispatchQueue.main.async {
                 self.refreshing = false
-                if let models { self.models = models }
-                self.configured = models != nil || self.configured
-                if let site { self.site = site }
-                if site == nil && self.configured && self.lastError == nil {
-                    self.lastError = "Splash status did not answer."
-                } else if site != nil, !self.isBusy, self.lastError == "Splash status did not answer." {
-                    self.lastError = nil
+                switch status {
+                case .success(let site): self.site = site; self.clearRefreshError()
+                case .failure(let error): self.noteRefreshError("Splash status did not answer: \(error)")
+                case nil: break
                 }
                 if self.refreshQueued {
                     self.refreshQueued = false
@@ -202,6 +208,17 @@ class MacOSStore: ObservableObject {
                 }
             }
         }
+    }
+
+    /// A refresh problem is shown in lastError only while nothing else is; a later good refresh clears it.
+    private func noteRefreshError(_ text: String) {
+        if lastError == nil || lastError == refreshErrorText { lastError = text }
+        refreshErrorText = text
+    }
+
+    private func clearRefreshError() {
+        if lastError == refreshErrorText { lastError = nil }
+        refreshErrorText = nil
     }
 
     func apply(_ site: MacOSSite) { self.site = site }
@@ -368,10 +385,19 @@ class MacOSStore: ObservableObject {
         return event["detail"] as? String
     }
 
-    private func decode<T: Decodable>(_ args: [String], as type: T.Type) -> T? {
-        let (out, code) = run(args)
-        guard code == 0, let data = out.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+    struct RefreshFailure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// JSON comes from stdout only; stderr (SSH notices, warnings) is kept apart so it cannot corrupt it.
+    private func decode<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval = 30) -> Result<T, RefreshFailure> {
+        let (out, err, code) = runSeparate(args, timeout: timeout)
+        guard code == 0 else {
+            let detail = err.split(whereSeparator: \.isNewline).last.map(String.init) ?? out.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+            return .failure(RefreshFailure(description: code == -2 ? "timed out after \(Int(timeout)) s" : "exit \(code)\(detail.isEmpty ? "" : ": " + detail)"))
+        }
+        do { return .success(try JSONDecoder().decode(type, from: Data(out.utf8))) }
+        catch { return .failure(RefreshFailure(description: "unreadable JSON (\(error))")) }
     }
 
     private func makeProcess(_ args: [String]) -> Process {
@@ -384,14 +410,35 @@ class MacOSStore: ObservableObject {
     }
 
     private func run(_ args: [String]) -> (String, Int32) {
+        let (out, err, code) = runSeparate(args, timeout: 60)
+        return (out.isEmpty ? err : out, code)
+    }
+
+    /// stdout, stderr, status. Status -1 if it cannot launch, -2 if it ran past `timeout` and was terminated.
+    private func runSeparate(_ args: [String], timeout: TimeInterval) -> (String, String, Int32) {
         let process = makeProcess(args)
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do { try process.run() } catch { return ("error: \(error.localizedDescription)", -1) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        do { try process.run() } catch { return ("", "error: \(error.localizedDescription)", -1) }
+        var timedOut = false
+        let killer = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { timedOut = true; process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        var errData = Data()
+        let errDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errDone.signal()
+        }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return (String(data: data, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? "", process.terminationStatus)
+        errDone.wait()
+        killer.cancel()
+        let trim = { (d: Data) in (String(data: d, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        return (trim(outData), trim(errData), timedOut ? -2 : process.terminationStatus)
     }
 }
 

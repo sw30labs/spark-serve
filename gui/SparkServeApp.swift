@@ -220,7 +220,8 @@ struct ModelPerformance: Codable {
     let measured_at: String
     let single_stream_tokens_per_second: Double?
     let single_stream_ttft_seconds: Double?
-    let concurrent_streams: Int
+    /// Absent on single-stream-only measurements (the Mac smoke rows).
+    var concurrent_streams: Int? = nil
     let concurrent_aggregate_tokens_per_second: Double?
     var served_context: Int? = nil
     var prefill_tokens_per_second: Double? = nil
@@ -2049,7 +2050,7 @@ enum ModelCardFacts {
     static func measurementCaption(_ p: ModelPerformance) -> [String] {
         var lines: [String] = []
         if let total = speedTitle(p.concurrent_aggregate_tokens_per_second) {
-            lines.append("\(p.concurrent_streams) streams: \(total) · measured \(p.measured_at)")
+            lines.append("\(p.concurrent_streams.map { "\($0) streams" } ?? "Concurrent"): \(total) · measured \(p.measured_at)")
         }
         if let prefill = prefillTitle(p) { lines.append(prefill) }
         if p.ttft_kind == "cached", let ttft = p.single_stream_ttft_seconds {
@@ -2073,7 +2074,7 @@ enum ModelCardFacts {
             }
         }
         if let agg = speedTitle(p.concurrent_aggregate_tokens_per_second) {
-            parts.append("\(p.concurrent_streams) streams: \(agg) total")
+            parts.append("\(p.concurrent_streams.map { "\($0) streams" } ?? "Concurrent"): \(agg) total")
         }
         if let prefill = prefillTitle(p) { parts.append(prefill) }
         return parts.joined(separator: " · ")
