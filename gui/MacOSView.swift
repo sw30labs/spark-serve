@@ -112,7 +112,9 @@ enum MacOSFacts {
     }
 }
 
-final class MacOSStore: ObservableObject {
+class MacOSStore: ObservableObject {
+    /// CLI section: `macos` (this Mac Studio) or `macmini` (the Mac mini over SSH).
+    let section: String
     @Published var models: [ModelEntry] = []
     @Published private(set) var site: MacOSSite?
     @Published private(set) var configured = false
@@ -130,6 +132,7 @@ final class MacOSStore: ObservableObject {
     private var timer: Timer?
     private var refreshing = false
     private var refreshQueued = false
+    private var refreshErrorText: String?
     private var viewers = 0
     private var running: Process?
     private var lineBuffer = Data()
@@ -144,7 +147,8 @@ final class MacOSStore: ObservableObject {
         let host: String
     }
 
-    init(poll: Bool = false) {
+    init(poll: Bool = false, section: String = "macos") {
+        self.section = section
         home = SparkServePaths.home()
         cliPath = home?.appendingPathComponent("spark-serve").path ?? ""
         guard poll else { return }
@@ -181,17 +185,22 @@ final class MacOSStore: ObservableObject {
         refreshing = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let models = self.decode(["macos", "list", "--json"], as: [ModelEntry].self)
-            let site = models == nil ? nil : self.decode(["macos", "status", "--json"], as: MacOSSite.self)
+            // Publish the catalog as soon as `list` answers; `status` can SSH to another Mac and be slow.
+            let listed = self.decode([section, "list", "--json"], as: [ModelEntry].self)
+            DispatchQueue.main.async {
+                switch listed {
+                case .success(let models): self.models = models; self.configured = true; self.clearRefreshError()
+                case .failure(let error): self.noteRefreshError("Could not read the \(self.section) card list: \(error)")
+                }
+            }
+            var status: Result<MacOSSite, RefreshFailure>?
+            if case .success = listed { status = self.decode([section, "status", "--json"], as: MacOSSite.self, timeout: 60) }
             DispatchQueue.main.async {
                 self.refreshing = false
-                if let models { self.models = models }
-                self.configured = models != nil || self.configured
-                if let site { self.site = site }
-                if site == nil && self.configured && self.lastError == nil {
-                    self.lastError = "Splash status did not answer."
-                } else if site != nil, !self.isBusy, self.lastError == "Splash status did not answer." {
-                    self.lastError = nil
+                switch status {
+                case .success(let site): self.site = site; self.clearRefreshError()
+                case .failure(let error): self.noteRefreshError("Splash status did not answer: \(error)")
+                case nil: break
                 }
                 if self.refreshQueued {
                     self.refreshQueued = false
@@ -201,6 +210,17 @@ final class MacOSStore: ObservableObject {
         }
     }
 
+    /// A refresh problem is shown in lastError only while nothing else is; a later good refresh clears it.
+    private func noteRefreshError(_ text: String) {
+        if lastError == nil || lastError == refreshErrorText { lastError = text }
+        refreshErrorText = text
+    }
+
+    private func clearRefreshError() {
+        if lastError == refreshErrorText { lastError = nil }
+        refreshErrorText = nil
+    }
+
     func apply(_ site: MacOSSite) { self.site = site }
 
     /// `spark-serve macos use` for a ready card. Nil until it is ready, and never for port 8000.
@@ -208,18 +228,18 @@ final class MacOSStore: ObservableObject {
         guard let server = server(id), server.phase == "ready", server.port != MacOSFacts.reservedPort,
               let url = server.url, !url.isEmpty else { return nil }
         if let port = URL(string: url)?.port, port == MacOSFacts.reservedPort { return nil }
-        return ["macos", "use", id, "--hermes-target", target.rawValue, "--json"]
+        return [section, "use", id, "--hermes-target", target.rawValue, "--json"]
     }
 
     func start(_ id: String) {
         guard let server = server(id), MacOSFacts.canStart(server) else { return }
-        perform("Starting \(server.label)", ["macos", "up", id], isStart: true)
+        perform("Starting \(server.label)", [section, "up", id], isStart: true)
     }
 
     func stop(_ id: String) {
         guard let server = server(id) else { return }
         let title = "Stopping \(server.label)"
-        let args = ["macos", "stop", id]
+        let args = [section, "stop", id]
         if busyIsStart, let running, running.isRunning {
             log("  abandoning: \(busyAction ?? "start")")
             cancelled = true
@@ -237,13 +257,13 @@ final class MacOSStore: ObservableObject {
         didReportHermes = false
         pendingHermes = PendingHermes(title: target.title, host: server.host)
         log("  connecting \(target.title) to \(server.host)…")
-        perform("Connecting \(target.title)", ["macos", "use", id, "--hermes-target", target.rawValue, "--json"], isStart: false)
+        perform("Connecting \(target.title)", [section, "use", id, "--hermes-target", target.rawValue, "--json"], isStart: false)
     }
 
     func showLogs(_ id: String) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let (out, code) = self.run(["macos", "logs", id, "--lines", "120", "--json"])
+            let (out, code) = self.run([section, "logs", id, "--lines", "120", "--json"])
             let last = out.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
             let logs = code == 0 ? try? JSONDecoder().decode(MacOSLogs.self, from: Data(last.utf8)) : nil
             DispatchQueue.main.async {
@@ -365,10 +385,19 @@ final class MacOSStore: ObservableObject {
         return event["detail"] as? String
     }
 
-    private func decode<T: Decodable>(_ args: [String], as type: T.Type) -> T? {
-        let (out, code) = run(args)
-        guard code == 0, let data = out.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+    struct RefreshFailure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// JSON comes from stdout only; stderr (SSH notices, warnings) is kept apart so it cannot corrupt it.
+    private func decode<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval = 30) -> Result<T, RefreshFailure> {
+        let (out, err, code) = runSeparate(args, timeout: timeout)
+        guard code == 0 else {
+            let detail = err.split(whereSeparator: \.isNewline).last.map(String.init) ?? out.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+            return .failure(RefreshFailure(description: code == -2 ? "timed out after \(Int(timeout)) s" : "exit \(code)\(detail.isEmpty ? "" : ": " + detail)"))
+        }
+        do { return .success(try JSONDecoder().decode(type, from: Data(out.utf8))) }
+        catch { return .failure(RefreshFailure(description: "unreadable JSON (\(error))")) }
     }
 
     private func makeProcess(_ args: [String]) -> Process {
@@ -381,14 +410,35 @@ final class MacOSStore: ObservableObject {
     }
 
     private func run(_ args: [String]) -> (String, Int32) {
+        let (out, err, code) = runSeparate(args, timeout: 60)
+        return (out.isEmpty ? err : out, code)
+    }
+
+    /// stdout, stderr, status. Status -1 if it cannot launch, -2 if it ran past `timeout` and was terminated.
+    private func runSeparate(_ args: [String], timeout: TimeInterval) -> (String, String, Int32) {
         let process = makeProcess(args)
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do { try process.run() } catch { return ("error: \(error.localizedDescription)", -1) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        do { try process.run() } catch { return ("", "error: \(error.localizedDescription)", -1) }
+        var timedOut = false
+        let killer = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { timedOut = true; process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        var errData = Data()
+        let errDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errDone.signal()
+        }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return (String(data: data, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? "", process.terminationStatus)
+        errDone.wait()
+        killer.cancel()
+        let trim = { (d: Data) in (String(data: d, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        return (trim(outData), trim(errData), timedOut ? -2 : process.terminationStatus)
     }
 }
 
@@ -441,7 +491,7 @@ struct MacOSView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: "desktopcomputer")
-                Text(title.isEmpty ? "Mac Studio" : title).font(.headline)
+                Text(title.isEmpty ? (store.section == "macmini" ? "Mac mini" : "Mac Studio") : title).font(.headline)
                 Spacer()
                 if let host = store.site?.host {
                     Text("\(host) · splash").font(.caption).foregroundStyle(.secondary)
@@ -451,7 +501,7 @@ struct MacOSView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if store.site == nil {
-                Text(store.configured ? "Waiting for Splash…" : "No [macos] section in models.toml.")
+                Text(store.configured ? "Waiting for Splash…" : "No [\(store.section)] section in models.toml.")
                     .foregroundStyle(.secondary)
             }
             if let error = store.lastError, store.site == nil {
@@ -617,7 +667,7 @@ struct MacOSMenuSection: View {
     var body: some View {
         if store.configured {
             Divider()
-            Menu(store.busyAction.map { "MacOS · \($0)…" } ?? "MacOS") {
+            Menu(store.busyAction.map { "Mac-Studio · \($0)…" } ?? "Mac-Studio") {
                 if store.servers.isEmpty { Text("No Splash cards") }
                 ForEach(store.servers) { server in
                     Button(menuTitle(server)) { store.start(server.id) }
@@ -642,4 +692,10 @@ struct MacOSMenuSection: View {
         if let blocker = MacOSFacts.blocker(server) { return "\(server.label) — \(blocker)" }
         return "\(server.label) · :\(server.port)"
     }
+}
+
+
+/// Santi's Mac mini, driven with `spark-serve macmini …` (SSH from this Mac). Same view and JSON as the Mac Studio tab.
+final class MacMiniStore: MacOSStore {
+    init(poll: Bool = false) { super.init(poll: poll, section: "macmini") }
 }

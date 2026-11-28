@@ -51,6 +51,7 @@ import tomllib
 
 from spark_serve_ranking import modalities, score_models
 from spark_serve_macos import add_parser as macos_add_parser, main as macos_main
+from spark_serve_macmini import add_parser as macmini_add_parser, main as macmini_main
 from spark_serve_strix import add_parser as strix_add_parser, main as strix_main
 from spark_serve_controller import (
     Controller,
@@ -2430,6 +2431,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     strix_add_parser(sub)
     macos_add_parser(sub)
+    macmini_add_parser(sub)
     return p
 
 
@@ -2450,6 +2452,10 @@ def main(argv: list[str] | None = None) -> None:
         performance = measured_performance()
         dates = catalog_freshness(cfg, performance, "macos.models") if args.macos_cmd == "list" else {}
         sys.exit(macos_main(cfg, args, performance, dates, hermes_patch=_hermes_patch))
+    if args.cmd == "macmini":
+        performance = measured_performance()
+        dates = catalog_freshness(cfg, performance, "macmini.models") if args.macmini_cmd == "list" else {}
+        sys.exit(macmini_main(cfg, args, performance, dates, hermes_patch=_hermes_patch))
     if args.cmd == "list":
         if args.json:
             cmd_list_json(cfg)

@@ -101,14 +101,17 @@ struct OverviewView: View {
     @ObservedObject var telemetry: TelemetryStore
     @ObservedObject var strix: StrixStore
     @EnvironmentObject var runner: CLIRunner
+    @EnvironmentObject var macos: MacOSStore
+    @EnvironmentObject var macmini: MacMiniStore
 
+    private var macsShown: Bool { macos.configured || macmini.configured }
     private var strixServing: Bool { strix.configured && !strix.servingHosts.isEmpty }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { context in
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(strix.configured ? "Your machines" : "Your Sparks").font(.title3.weight(.semibold))
+                    Text(strix.configured || macsShown ? "Your machines" : "Your Sparks").font(.title3.weight(.semibold))
                     Spacer()
                     Text("Ten minutes of history while the app is open")
                         .font(.caption).foregroundStyle(.secondary)
@@ -134,13 +137,25 @@ struct OverviewView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                // The Macs get their own row so four columns do not squeeze the Spark and Halo cards.
+                if macsShown {
+                    HStack(alignment: .top, spacing: 14) {
+                        if macos.configured {
+                            MacOverviewSection(store: macos, title: "Mac Studio", tint: .blue)
+                        }
+                        if macmini.configured {
+                            MacOverviewSection(store: macmini, title: "Mac mini", tint: .purple)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
                 Text("— means the metric is not reported. Unified RAM is the host memory pool; GPU memory is a separate view of that shared pool.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(2)
         }
-        .onAppear { strix.attach() }
-        .onDisappear { strix.detach() }
+        .onAppear { strix.attach(); macos.attach(); macmini.attach() }
+        .onDisappear { strix.detach(); macos.detach(); macmini.detach() }
     }
 
     @ViewBuilder private func sparkContent(now: Date) -> some View {
@@ -407,5 +422,83 @@ private struct AllocationCard: View {
             MetricTile(title: label, value: MetricFormat.number(value, suffix: " tok/s"))
             MetricTrend(points: telemetry.history["allocation:\(allocation.id):\(key)"] ?? [], color: color, label: "\(label) tokens per second", now: now)
         }
+    }
+}
+
+/// One Mac on the Overview: what it is, then a card per Splash server that is serving or starting.
+/// Speeds are the measured numbers from measured-performance.json; Splash status has no live counters.
+struct MacOverviewSection: View {
+    @ObservedObject var store: MacOSStore
+    let title: String
+    let tint: Color
+
+    private var subtitle: String {
+        let machine = store.site?.machine
+        return [machine?.chip, machine?.memory_gb.map { "\($0) GB" }, store.site?.host]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private var serving: [MacOSServer] {
+        store.servers.filter { $0.phase == "ready" || $0.phase == "starting" }
+    }
+
+    var body: some View {
+        MachineSection(title: title, systemImage: "desktopcomputer", subtitle: subtitle, tint: tint) {
+            SectionSubheader(title: "Serving workloads", detail: "One card per Splash server")
+            if serving.isEmpty {
+                Text(store.site == nil
+                     ? (store.lastError ?? "Waiting for Splash…")
+                     : "Nothing is serving on the \(title). Open its tab to start a model.")
+                    .foregroundStyle(.secondary).padding(.vertical, 6)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)], spacing: 12) {
+                    ForEach(serving) { server in
+                        MacServingCard(server: server, performance: store.models.first { $0.id == server.id }?.performance)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct MacServingCard: View {
+    let server: MacOSServer
+    let performance: ModelPerformance?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(server.label).font(.headline).textSelection(.enabled)
+                    Text("\(server.host) · Splash").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                ReadingState(state: server.phase)
+            }
+            if let url = server.url {
+                Text(url).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack(spacing: 18) {
+                MetricTile(title: "Decode (measured)",
+                           value: ModelCardFacts.speedTitle(performance?.single_stream_tokens_per_second) ?? "—")
+                MetricTile(title: "Prefill (measured)",
+                           value: ModelCardFacts.speedTitle(performance?.prefill_tokens_per_second) ?? "—")
+            }
+            if let performance {
+                Text(([ModelCardFacts.prefillTitle(performance)].compactMap { $0 }
+                      + [performance.single_stream_ttft_seconds.map {
+                          String(format: "%@ first token %.3f s", performance.ttft_kind == "cached" ? "Cached" : "Cold", $0) }]
+                        .compactMap { $0 }
+                      + ["measured \(performance.measured_at)"]).joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text("Unmeasured. A speed shows once measured-performance.json has a row for it.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.15)))
     }
 }

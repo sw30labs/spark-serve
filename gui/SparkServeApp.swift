@@ -220,7 +220,8 @@ struct ModelPerformance: Codable {
     let measured_at: String
     let single_stream_tokens_per_second: Double?
     let single_stream_ttft_seconds: Double?
-    let concurrent_streams: Int
+    /// Absent on single-stream-only measurements (the Mac smoke rows).
+    var concurrent_streams: Int? = nil
     let concurrent_aggregate_tokens_per_second: Double?
     var served_context: Int? = nil
     var prefill_tokens_per_second: Double? = nil
@@ -1219,6 +1220,7 @@ struct SparkServeApp: App {
     // One Strix store for the window and the menu bar, read even with no window open.
     @StateObject private var strix = StrixStore(poll: true)
     @StateObject private var macos = MacOSStore(poll: true)
+    @StateObject private var macmini = MacMiniStore(poll: true)
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
@@ -1227,6 +1229,7 @@ struct SparkServeApp: App {
                 .environmentObject(runner)
                 .environmentObject(strix)
                 .environmentObject(macos)
+                .environmentObject(macmini)
                 .frame(minWidth: 900, minHeight: 660)
         }
         .windowStyle(.titleBar)
@@ -1397,6 +1400,7 @@ struct MainView: View {
     @State private var selectedTab = "overview"
     @EnvironmentObject var strix: StrixStore
     @EnvironmentObject var macos: MacOSStore
+    @EnvironmentObject var macmini: MacMiniStore
 
     var body: some View {
         VStack(spacing: 12) {
@@ -1405,7 +1409,8 @@ struct MainView: View {
                 Text("Overview").tag("overview")
                 Text("NVIDIA DGX Spark").tag("models")
                 Text("AMD Strix Halo").tag("strix")
-                Text("MacOS").tag("macos")
+                Text("Mac-Studio").tag("macos")
+                Text("Mac-mini").tag("macmini")
             }
             .pickerStyle(.segmented)
             Divider()
@@ -1415,6 +1420,8 @@ struct MainView: View {
                 StrixView(store: strix)
             } else if selectedTab == "macos" {
                 MacOSView(store: macos)
+            } else if selectedTab == "macmini" {
+                MacOSView(store: macmini)
             } else {
               ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -1442,8 +1449,8 @@ struct MainView: View {
         }
         .padding(16)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ActivityTicker(items: TickerFacts.items(runner.logEntries, strix.logEntries, macos.logEntries),
-                           history: TickerFacts.history(runner.logEntries, strix.logEntries, macos.logEntries))
+            ActivityTicker(items: TickerFacts.items(runner.logEntries, strix.logEntries, macos.logEntries + macmini.logEntries),
+                           history: TickerFacts.history(runner.logEntries, strix.logEntries, macos.logEntries + macmini.logEntries))
         }
         .confirmationDialog("Cancel active YuE renders and stop?", isPresented: $confirmCancelJobs) {
             Button("Cancel renders and stop", role: .destructive) { runner.stop(cancelJobs: true) }
@@ -2000,6 +2007,7 @@ enum ModelCardFacts {
         case "strix", "strix-service": return "Strix Halo"
         case "strix-cluster": return "2 Strix Halos"
         case "macos": return "Mac Studio"
+        case "macmini": return "Mac mini"
         default: return nil
         }
     }
@@ -2042,7 +2050,7 @@ enum ModelCardFacts {
     static func measurementCaption(_ p: ModelPerformance) -> [String] {
         var lines: [String] = []
         if let total = speedTitle(p.concurrent_aggregate_tokens_per_second) {
-            lines.append("\(p.concurrent_streams) streams: \(total) · measured \(p.measured_at)")
+            lines.append("\(p.concurrent_streams.map { "\($0) streams" } ?? "Concurrent"): \(total) · measured \(p.measured_at)")
         }
         if let prefill = prefillTitle(p) { lines.append(prefill) }
         if p.ttft_kind == "cached", let ttft = p.single_stream_ttft_seconds {
@@ -2066,7 +2074,7 @@ enum ModelCardFacts {
             }
         }
         if let agg = speedTitle(p.concurrent_aggregate_tokens_per_second) {
-            parts.append("\(p.concurrent_streams) streams: \(agg) total")
+            parts.append("\(p.concurrent_streams.map { "\($0) streams" } ?? "Concurrent"): \(agg) total")
         }
         if let prefill = prefillTitle(p) { parts.append(prefill) }
         return parts.joined(separator: " · ")
