@@ -238,6 +238,11 @@ struct ModelPerformance: Codable {
     /// "cached" when single_stream_ttft_seconds is a cached time to first token.
     var ttft_kind: String? = nil
     var protocol_note: String? = nil
+    /// Mean package power during the single-stream decode window, and decode tok/s ÷ that power.
+    var watts: Double? = nil
+    var tokens_per_joule: Double? = nil
+    /// Which power figure `watts` is, e.g. "macmon all_power (CPU+GPU+ANE)".
+    var power_source: String? = nil
 }
 
 enum ModelFamily: String, CaseIterable, Identifiable {
@@ -1432,9 +1437,9 @@ struct MainView: View {
             } else if selectedTab == "strix" {
                 StrixView(store: strix)
             } else if selectedTab == "macos" {
-                MacOSView(store: macos)
+                MacOSView(store: macos, peer: macmini)
             } else if selectedTab == "macmini" {
-                MacOSView(store: macmini)
+                MacOSView(store: macmini, peer: macos)
             } else {
               ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -2229,6 +2234,63 @@ struct BestBadge: View {
     }
 }
 
+/// Best value per joule across the Mac Studio and Mac mini tabs. Only measured power counts:
+/// a card without watts and tokens_per_joule never wins, and no data means no badge.
+enum JouleFacts {
+    static func tokensPerJoule(_ p: ModelPerformance?) -> Double? {
+        guard let p, let tpj = p.tokens_per_joule, tpj.isFinite, tpj > 0,
+              let w = p.watts, w.isFinite, w > 0 else { return nil }
+        return tpj
+    }
+
+    /// The single card id with the highest tokens per joule; ties go to the first in order.
+    static func bestID(_ models: [ModelEntry]) -> String? {
+        var best: (String, Double)? = nil
+        for m in models {
+            guard let tpj = tokensPerJoule(m.performance) else { continue }
+            if best == nil || tpj > best!.1 { best = (m.id, tpj) }
+        }
+        return best?.0
+    }
+
+    static func badgeTitle(_ p: ModelPerformance) -> String? {
+        guard let tpj = tokensPerJoule(p) else { return nil }
+        return String(format: "Best per joule · %.2f tok/J", tpj)
+    }
+
+    static func badgeHelp(_ p: ModelPerformance) -> String {
+        guard let tpj = tokensPerJoule(p), let w = p.watts else { return "" }
+        let speed = p.single_stream_tokens_per_second.map { String(format: "%.1f tok/s", $0) } ?? "decode"
+        return String(format: "Best value per joule on the Mac tabs: %@ at %.1f W = %.2f tokens/J", speed, w, tpj)
+            + (p.power_source.map { " (\($0))" } ?? "")
+    }
+}
+
+/// Small gold-and-green stamp beside the tok/s pill on the best tokens-per-joule card.
+struct JouleBadge: View {
+    let title: String
+    let help: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "star.circle.fill")
+            Image(systemName: "bolt.fill").font(.system(size: 8, weight: .bold))
+            Text(title)
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(Color(red: 0.55, green: 0.42, blue: 0.0))
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(LinearGradient(colors: [Color.yellow.opacity(0.35), Color.green.opacity(0.22)],
+                                   startPoint: .leading, endPoint: .trailing), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.6), lineWidth: 1))
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+    }
+}
+
 /// Input types as icons so the selection row fits narrow cards; words are in the tooltip.
 struct ModalityPill: View {
     let modalities: [String]
@@ -2317,6 +2379,8 @@ struct ModelCard: View {
     let isSelected: Bool
     let isCurrent: Bool
     let showNotes: Bool
+    /// The Mac tabs set this on the one card with the best measured tokens per joule.
+    var bestPerJoule: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -2365,6 +2429,9 @@ struct ModelCard: View {
                    let speed = ModelCardFacts.speedTitle(performance.single_stream_tokens_per_second) {
                     InfoPill(text: speed, color: ModelCardFacts.speedColor)
                         .help(ModelCardFacts.speedDetail(performance))
+                }
+                if bestPerJoule, let performance = model.performance, let title = JouleFacts.badgeTitle(performance) {
+                    JouleBadge(title: title, help: JouleFacts.badgeHelp(performance))
                 }
             }
             if let performance = model.performance {

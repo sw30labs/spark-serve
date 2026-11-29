@@ -297,3 +297,28 @@ check(MacOSFacts.blocker(busy)?.contains("another model") == true && MacOSFacts.
 macosStore.apply(MacOSSite(machine: macosSite.machine, host: "127.0.0.1", reserved_ports: [8000], splash: "splash", models: [busy]))
 check(macosStore.hermesArguments("macos-flint", target: .local) == nil && macosStore.hermesArguments("macos-flint", target: .spark) == nil, "Hermes stays off when another model owns the port")
 print("MacOS Splash smoke passed (ADR 0020).")
+// Best value per joule: one card across the Mac Studio and Mac mini tabs, only from measured power.
+func joulePerf(_ tps: Double, _ watts: Double?, _ tpj: Double?) throws -> ModelPerformance {
+    var o: [String: Any] = ["measured_at": "2026-11-29", "single_stream_tokens_per_second": tps, "single_stream_ttft_seconds": 0.05,
+                            "concurrent_aggregate_tokens_per_second": NSNull()]
+    if let watts { o["watts"] = watts; o["power_source"] = "macmon all_power (CPU+GPU+ANE)" }
+    if let tpj { o["tokens_per_joule"] = tpj }
+    return try decoder.decode(ModelPerformance.self, from: data(o))
+}
+var studioA = sampleModel("macos-a", "A"); studioA.performance = try joulePerf(303, 57.3, 5.29)
+var studioB = sampleModel("macos-b", "B"); studioB.performance = try joulePerf(145, 58.0, 2.49)
+var miniC = sampleModel("macmini-c", "C"); miniC.performance = try joulePerf(82, nil, nil)
+var noPower = sampleModel("macos-d", "D"); noPower.performance = try joulePerf(900, nil, 9.9)
+let unmeasuredJ = sampleModel("macos-e", "E")
+check(studioA.performance?.watts == 57.3 && studioA.performance?.tokens_per_joule == 5.29, "Power fields decode from measured-performance rows")
+check(JouleFacts.bestID([studioB, miniC, studioA, noPower, unmeasuredJ]) == "macos-a", "The highest tokens per joule across both Mac tabs wins")
+check(JouleFacts.bestID([miniC, noPower, unmeasuredJ]) == nil, "No measured watts means no per-joule badge")
+check(JouleFacts.bestID([]) == nil, "An empty catalog has no per-joule badge")
+check(JouleFacts.tokensPerJoule(noPower.performance) == nil, "tokens_per_joule without watts does not count")
+check(JouleFacts.badgeTitle(studioA.performance!) == "Best per joule · 5.29 tok/J", "The badge names tokens per joule")
+check(JouleFacts.badgeHelp(studioA.performance!).contains("57.3 W") && JouleFacts.badgeHelp(studioA.performance!).contains("CPU+GPU+ANE"), "The badge tooltip names watts and the power source")
+var tieA = sampleModel("macos-t1", "T1"); tieA.performance = try joulePerf(100, 50, 2.0)
+var tieB = sampleModel("macmini-t2", "T2"); tieB.performance = try joulePerf(80, 40, 2.0)
+check(JouleFacts.bestID([tieA, tieB]) == "macos-t1", "A tie keeps a single badge on the first card")
+print("Per-joule badge smoke passed.")
+
