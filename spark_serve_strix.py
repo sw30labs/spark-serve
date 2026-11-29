@@ -389,8 +389,11 @@ def _box(cfg: dict, host: str) -> dict:
             raw = {**raw, "served_context": None, "counters": {}}
             break
     engine, port = state.get("engine"), state.get("port")
+    model_id = _match(cfg, engine, state.get("model")) if engine in ENGINES else None
     return {"host": host, **state,
-            "model_id": _match(cfg, engine, state.get("model")) if engine in ENGINES else None,
+            "model_id": model_id,
+            # A solo cluster card runs llama-server on this box alone: no RPC worker on the peer.
+            "solo": bool(engine == "cluster" and (models(cfg).get(model_id) or {}).get("solo")),
             "url": f"http://{host}:{int(port)}/v1" if engine in ENGINES and port else None,
             "served_context": raw.get("served_context"),
             "resources": {key: stats.get(key) for key in (
@@ -420,7 +423,7 @@ def _pair(boxes: list[dict]) -> dict:
     for master in masters:
         master["role"] = "master"
     for master in masters:
-        worker = by_host.get(master["peer"])
+        worker = None if master.get("solo") else by_host.get(master["peer"])
         if worker and worker["role"] is None:
             worker["role"] = "worker"
     for b in boxes:
@@ -430,7 +433,7 @@ def _pair(boxes: list[dict]) -> dict:
     cluster = None
     if masters:
         m = masters[0]
-        cluster = {"master": m["host"], "worker": m["peer"], "phase": m["phase"], "model_id": m["model_id"],
+        cluster = {"master": m["host"], "worker": None if m.get("solo") else m["peer"], "phase": m["phase"], "model_id": m["model_id"],
                    "url": m["url"], "conflict": len(masters) > 1}
     return {"boxes": boxes, "cluster": cluster}
 
@@ -533,7 +536,13 @@ def up(cfg: dict, name: str, host: str | None = None, emit=None) -> dict:
     if model.get("engine") == SERVICE:
         raise StrixError(f"{model.get('label') or mid} is always on: {model.get('unit')} on {model.get('box')} "
                          "serves it outside halo-ctl, and spark-serve never starts or stops it (ADR 0019)")
-    master = pinned_master(cfg) if model.get("engine") == "cluster" else None
+    solo = bool(model.get("engine") == "cluster" and model.get("solo"))
+    if model.get("box"):
+        # Pinned to one box (e.g. weights only there): never lands on the other.
+        if host not in (None, model["box"]):
+            raise StrixError(f"{model.get('label') or mid} runs only on {model['box']}; start it with --box {model['box']}")
+        host = model["box"]
+    master = pinned_master(cfg) if model.get("engine") == "cluster" and not solo else None
     if master:
         if host not in (None, master):
             raise StrixError(f"the cluster's master is pinned to {master} ([strix] master); start it with --box {master}")
@@ -552,6 +561,13 @@ def up(cfg: dict, name: str, host: str | None = None, emit=None) -> dict:
     disk = (me["available"] or {}).get(engine) if me["available"] is not None else None
     if disk is not None and wanted not in [m["id"] for m in disk]:
         raise StrixError(f"{host} has no {wanted} on disk for {engine}")
+    if engine == "cluster" and solo:
+        if not (me["engine"] == "cluster" and me["phase"] != "stopped" and _reports(model, me["model"])):
+            if me["role"] == "worker":
+                raise StrixError(f"{host} is busy as a cluster worker; stop its master first")
+            emit({"event": "progress", "detail": f"Starting {model['label']} on {host} alone (no RPC worker)"})
+            ssh(host, _command(cfg, "up", "cluster", wanted), timeout=UP_SECONDS)
+        return _wait_ready(cfg, host, model, CLUSTER_READY_SECONDS, emit)
     if engine == "cluster":
         peer = boxes.get(me["peer"])
         if peer is None:
