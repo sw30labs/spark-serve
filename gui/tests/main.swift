@@ -230,6 +230,15 @@ let lemon = svcStore.choices(engine: "lemonade")[0]
 check(svcStore.blocker(lemon, on: "two")?.hasPrefix("Always-on llm.service, embed.service here") == true, "A pinned box offers no halo-ctl start")
 check(svcStore.blocker(lemon, on: "one") == nil, "The other box stays switchable")
 check(svcStore.blocker(svcChoices[0], on: "one")?.hasPrefix("Always on: systemd runs it on two") == true, "Services are never started")
+var svcHalo = ModelEntry(id: "svc-halogen", label: "Halogen (always on)", aliases: [], served_name: "halogen-x", ctx: 262144, image: "halogen.service",
+                         notes: "", wrapper: "service", hermes_provider: "", backend: "service", topology: "strix-service")
+svcHalo.home_host = "two"; svcHalo.unit = "halogen.service"; svcHalo.covers = ["halogen:halogen-x"]
+svcStore.models = [svcLLM, svcEmbed, svcHalo]
+check(svcStore.choices(engine: "halogen").map(\.id) == ["svc-halogen"] && svcStore.choices(engine: "halogen")[0].engine == "service",
+      "An always-on card that serves a halogen model sits in the Halogen column, still as a service")
+check(!svcStore.choices(engine: "service").map(\.id).contains("svc-halogen"), "It is not shown twice")
+check(StrixFacts.engines.map(\.1) == ["Halogen", "Cluster"], "No Lemonade or vLLM columns")
+svcStore.models = [svcLLM, svcEmbed]
 check(StrixFacts.engineTitle("service") == "Always on" && StrixFacts.columns.last?.0 == "service" && !StrixFacts.engineIDs.contains("service"), "Services are a column, not a halo-ctl engine")
 check(ModelCardFacts.runtimeTitle(wrapper: "service") == "llama.cpp · systemd" && ModelCardFacts.sparkTitle(topology: "strix-service") == "Strix Halo", "Service cards name their runtime and box kind")
 check(ModelCardFacts.outputTitle(svcEmbed.outputs!) == "Makes embeddings", "The embedding card says what it makes")

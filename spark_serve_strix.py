@@ -341,12 +341,21 @@ def _metrics(engine, stats, counters):
     return out
 
 
-def _available(disk) -> dict | None:
+def retired(cfg: dict) -> set[str]:
+    """`[strix] retired`: `<engine>:<halo-ctl id>` disk copies whose cards were removed.
+
+    They stay on disk until someone deletes them, but are no longer offered: no
+    uncatalogued card in the GUI and no `strix up <engine>:<id>`."""
+    return {str(x) for x in (cfg.get("strix") or {}).get("retired") or []}
+
+
+def _available(disk, hidden: set[str] | frozenset = frozenset()) -> dict | None:
     """halo-ctl's on-disk models per engine, or None when its halo-ctl cannot list them."""
     if not isinstance(disk, dict):
         return None
     return {engine: [{"id": str(m["id"]), "label": str(m.get("label") or m["id"])}
-                     for m in disk.get(engine) or [] if isinstance(m, dict) and m.get("id")]
+                     for m in disk.get(engine) or []
+                     if isinstance(m, dict) and m.get("id") and f"{engine}:{m['id']}" not in hidden]
             for engine in ENGINES}
 
 
@@ -400,7 +409,7 @@ def _box(cfg: dict, host: str) -> dict:
                 "ram_free_gib", "ram_total_gib", "gtt_used_gib", "gtt_total_gib",
                 "busy_pct", "temp_c", "power_w", "last_gen_tps")},
             "metrics": _metrics(engine, stats, raw.get("counters") or {}),
-            "available": _available(raw.get("disk")),
+            "available": _available(raw.get("disk"), retired(cfg)),
             "rpc_worker": raw.get("rpc_worker"), "rpc_clients": raw.get("rpc_clients"),
             "services": svc, "pinned": pinned(cfg, host), "shadowed": shadowed,
             "role": None, "peer": None, "error": None}

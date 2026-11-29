@@ -423,6 +423,7 @@ hosts = ["strix-halo", "strix-halo-2"]   # SSH aliases; also the LAN hostnames c
 # master = "strix-halo"               # optional: the only box that runs the cluster as master
 ctl = "~/.local/bin/halo-ctl"
 api_key_file = "~/.config/halogen/api-key"   # read over SSH when needed, never stored here
+# retired = ["cluster:old-model"]   # <engine>:<halo-ctl id> disk copies whose cards were removed: not offered until deleted
 # `strix use <id>` points Hermes at a model that is already ready (provider amd-halo,
 # unless the card sets hermes_provider). hermes_base_url pins that base URL, for
 # example an IPv4 address. A service sets api_key = true when it needs the bearer;

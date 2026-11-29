@@ -768,3 +768,13 @@ def test_shipped_catalogs_keep_services_consistent():
             assert m["served_name"] and isinstance(m["port"], int) and m["unit"].endswith(".service"), (name, mid)
         ports = [(m["box"], m["port"]) for m in found.values()]
         assert len(ports) == len(set(ports)), name
+
+
+def test_retired_disk_copies_are_not_offered():
+    cfg = {"strix": {**CFG["strix"], "retired": ["lemonade:new-Q4", "vllm:org/c"]}}
+    assert strix.retired(cfg) == {"lemonade:new-Q4", "vllm:org/c"}
+    out = strix._available(DISK, strix.retired(cfg))
+    assert [m["id"] for m in out["lemonade"]] == ["b-Q4"]
+    assert out["vllm"] == [] and out["halogen"] == [{"id": "a", "label": "A"}]
+    assert strix._available(DISK)["vllm"] == [{"id": "org/c", "label": "C"}]
+    assert strix.retired(CFG) == set()

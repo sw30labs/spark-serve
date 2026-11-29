@@ -274,8 +274,13 @@ final class StrixStore: ObservableObject {
 
     /// Catalog cards, then models on any box's disk that the catalog lacks, for one engine.
     func choices(engine: String) -> [StrixChoice] {
-        let catalog = models.filter { $0.backend == engine }.map {
+        var catalog = models.filter { $0.backend == engine && (engine != "service" || StrixFacts.homeColumn($0) == nil) }.map {
             StrixChoice(id: $0.id, engine: engine, ctlID: $0.ctl_id ?? $0.served_name, label: $0.label, catalogued: true)
+        }
+        // An always-on card that serves this engine's model (covers "<engine>:<its served_name>")
+        // sits in that engine's column; it stays a service choice, so it is never started.
+        catalog += models.filter { StrixFacts.homeColumn($0) == engine }.map {
+            StrixChoice(id: $0.id, engine: "service", ctlID: $0.served_name, label: $0.label, catalogued: true)
         }
         var known = Set(catalog.map(\.ctlID))
         // Disk copies an always-on card stands for (ADR 0019) are not uncatalogued.
@@ -620,8 +625,21 @@ final class StrixStore: ObservableObject {
 }
 
 enum StrixFacts {
-    static let engines = [("halogen", "Halogen"), ("cluster", "Cluster"), ("lemonade", "Lemonade"), ("vllm", "vLLM")]
+    // Lemonade and vLLM columns removed 2026-11-29 (lemond disabled on the Minisforum; no catalog cards).
+    // `strix up lemonade:<id>` / `vllm:<id>` still work from the CLI.
+    static let engines = [("halogen", "Halogen"), ("cluster", "Cluster")]
     static let engineIDs = Set(engines.map(\.0))
+
+    /// The engine column an always-on card belongs in: the one whose model it serves
+    /// (it covers "<engine>:<its served_name>"), or nil for the "Always on" column.
+    static func homeColumn(_ m: ModelEntry) -> String? {
+        guard m.backend == "service" else { return nil }
+        return (m.covers ?? []).compactMap { cover -> String? in
+            let parts = cover.split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, parts[1] == m.served_name, engineIDs.contains(parts[0]) else { return nil }
+            return parts[0]
+        }.first
+    }
     /// The Strix tab's card columns: halo-ctl's engines, then always-on services (ADR 0019).
     static let columns = engines + [("service", "Always on")]
 
