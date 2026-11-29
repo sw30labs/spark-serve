@@ -21,13 +21,14 @@ func sampleModel(_ id: String, _ label: String) -> ModelEntry {
     ModelEntry(id: id, label: label, aliases: [], served_name: id, ctx: 1, image: "image",
                notes: "", wrapper: "vllm", hermes_provider: "spark", backend: "vllm", topology: "distributed")
 }
-check(ModelFamily.allCases.map(\.rawValue) == ["DeepSeek", "GLM", "Qwen", "MiMo"], "Model columns stay in family order")
+check(ModelFamily.allCases.map(\.rawValue) == ["DeepSeek", "GLM", "Qwen", "Inkling 2 Mini", "MiMo"], "Model columns stay in family order")
 check(ModelFamily.of(sampleModel("ds4", "DeepSeek-V4-Flash")) == .deepSeek, "DeepSeek cards belong in the DeepSeek column")
 check(ModelFamily.of(sampleModel("ds41-exl3", "DeepSeek-v4.1-Flash EXL3")) == .deepSeek, "DeepSeek V4.1 EXL3 belongs in the DeepSeek column")
 check(ModelFamily.of(sampleModel("glm53", "GLM-5.3-Flash NVFP4")) == .glm, "GLM NVFP4 belongs in the GLM column")
 check(ModelFamily.of(sampleModel("glm53-exl3", "GLM-5.3-Flash EXL3")) == .glm, "GLM EXL3 belongs in the GLM column")
 check(ModelFamily.of(sampleModel("glm53-tensorfold", "GLM-5.3-Flash EXL3 TensorFold")) == .glm, "GLM TensorFold belongs in the GLM column")
 check(ModelFamily.of(sampleModel("qwen38-dual", "Qwen3.8-Flash-Next NVFP4 dual Spark")) == .qwen, "Qwen cards belong in the Qwen column")
+check(ModelFamily.of(sampleModel("inkling-2-mini-maxkv", "Inkling 2 Mini NVFP4 max KV BF16 (spark-two, 1M)")) == .inkling, "Inkling cards get their own column right of Qwen")
 check(ModelFamily.of(sampleModel("mimo26", "MiMo-V2.6-Flash-RL")) == .mimo, "MiMo cards belong in the MiMo column")
 check(ModelCardFacts.quantTier(bits: 2.9, scope: "all") == .aggressive, "Sub-4-bit quantization is flagged as aggressive")
 check(ModelCardFacts.quantTier(bits: 2.9, scope: "experts") == .aggressive, "Sub-4-bit experts are still aggressive")

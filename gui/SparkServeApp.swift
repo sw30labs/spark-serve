@@ -235,6 +235,7 @@ enum ModelFamily: String, CaseIterable, Identifiable {
     case deepSeek = "DeepSeek"
     case glm = "GLM"
     case qwen = "Qwen"
+    case inkling = "Inkling 2 Mini"
     case mimo = "MiMo"
 
     var id: String { rawValue }
@@ -244,6 +245,7 @@ enum ModelFamily: String, CaseIterable, Identifiable {
         let label = model.label.lowercased()
         if id.hasPrefix("glm") || label.hasPrefix("glm") { return .glm }
         if id.hasPrefix("qwen") || label.hasPrefix("qwen") { return .qwen }
+        if id.hasPrefix("inkling") || label.hasPrefix("inkling") { return .inkling }
         if id.hasPrefix("mimo") || label.hasPrefix("mimo") { return .mimo }
         if id.hasPrefix("ds") || id.contains("deepseek") || label.hasPrefix("deepseek") { return .deepSeek }
         return nil
