@@ -1,7 +1,7 @@
 # Flint NVFP4 preparation (single Spark)
 
 Prepared only. Nothing in this directory has been served on a Spark yet; see
-[the runbook](../../docs/flint-nvfp4.md) and [ADR 0016](../../docs/adr/0016-flint-nvfp4-single-spark.md).
+[the runbook](../../docs/flint-nvfp4.md) and [ADR 0021](../../docs/adr/0021-flint-nvfp4-single-spark.md).
 
 - `model-source.json`: file lengths and Git/LFS digests published on the Hub for
   `RecursiveSI/flint-nvfp4-gguf@6ec43e19` (the 22.9 GB GGUF) and the config and

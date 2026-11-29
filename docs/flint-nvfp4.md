@@ -2,7 +2,7 @@
 
 Status 2026-10-25: **prepared, not served.** Weights, config/tokenizer, a llama.cpp
 build and the vLLM Flint image are staged; no Flint process has touched a GPU.
-Decision record: [ADR 0016](adr/0016-flint-nvfp4-single-spark.md).
+Decision record: [ADR 0021](adr/0021-flint-nvfp4-single-spark.md).
 
 ## Sources
 

@@ -22,11 +22,11 @@ Dates below are record dates, not reconstructed approval dates. All are accepted
 | [0014](0014-glm53-tensorfold-bf5f945.md) | Re-vendor GLM TensorFold to recipe bf5f945, keep its weights |
 | [0015](0015-remove-native-benchmarks-tab.md) | Remove the native Benchmarks tab; benchmarks stay in the CLI |
 | [0016](0016-superdeepseek-entry-script.md) | Start SuperDeepseek through a pinned in-container entry script |
-| [0016](0016-flint-nvfp4-single-spark.md) | Prepare Flint from the official NVFP4 GGUF on one Spark (number collides with the SuperDeepseek 0016; kept as filed) |
 | [0017](0017-batch-card-only-entries.md) | Show batch jobs as card-only catalog entries (superseded for runnable entries by 0018) |
 | [0018](0018-batch-jobs-spark-side-restore.md) | Run batch entries (Pika H3 Flex) with validate-before-stop and a Spark-side restore |
 | [0019](0019-strix-always-on-services.md) | Show always-on Strix services (systemd, outside halo-ctl) and leave their box alone |
 | [0020](0020-macos-splash-tab.md) | Serve this Mac Studio's Splash models on their own ports and never touch oMLX on :8000 |
+| [0021](0021-flint-nvfp4-single-spark.md) | Prepare Flint from the official NVFP4 GGUF on one Spark (filed as 0016 on 2026-10-25; renumbered 2026-11-29) |
 
 Keep ADRs short: context, decision, trade-off, evidence. Amend clarifications in
 place. For a changed decision, add a new numbered ADR and link the superseded

@@ -1,4 +1,4 @@
-# ADR 0016: Prepare Flint from the official NVFP4 GGUF on one Spark
+# ADR 0021: Prepare Flint from the official NVFP4 GGUF on one Spark
 
 Accepted · Recorded 2026-10-25
 
