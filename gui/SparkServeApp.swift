@@ -42,6 +42,14 @@ struct ModelEntry: Identifiable, Codable {
     var updated_source: String? = nil
 }
 
+extension ModelEntry {
+    /// False for the Spark a home_node-pinned card must not start on.
+    func startsOn(_ node: String) -> Bool {
+        guard let home = home_node, home == "head" || home == "worker" else { return true }
+        return node == home
+    }
+}
+
 /// `list --json` "batch": options for a batch entry's Run form (ADR 0018).
 struct BatchForm: Codable {
     var resolutions: [String]
@@ -435,6 +443,11 @@ final class CLIRunner: ObservableObject {
 
     func canLaunch(_ model: ModelEntry) -> Bool {
         model.launch != false
+    }
+
+    /// A card pinned with home_node starts on that Spark only (the CLI refuses any other --node).
+    func startsOn(_ model: ModelEntry, node: String) -> Bool {
+        model.startsOn(node)
     }
 
     func isBatch(_ model: ModelEntry) -> Bool {
@@ -1324,7 +1337,7 @@ struct MenuBarView: View {
                     .disabled(runner.isBusy)
                 } else {
                     Menu(m.label) {
-                        ForEach(["head", "worker"], id: \.self) { node in
+                        ForEach(["head", "worker"].filter { runner.startsOn(m, node: $0) }, id: \.self) { node in
                             Button("Start on \(runner.hostName(node))") {
                                 runner.openMainWindow()
                                 runner.startUp(model: m.id, node: node)
@@ -1768,11 +1781,15 @@ struct SparkNodePanel: View {
         guard let selectedModel else { return false }
         return !runner.isBusy && runner.canLaunch(selectedModel) && !runner.isBatch(selectedModel)
             && !runner.batchActive && !runner.requiresBothSparks(selectedModel) && !node.sharedModel
+            && runner.startsOn(selectedModel, node: node.node)
     }
     private var startTitle: String {
         guard let selectedModel else { return "Choose a model" }
         if !runner.canLaunch(selectedModel) { return "Card only: not started here" }
         if runner.isBatch(selectedModel) { return "Batch job: use Run below" }
+        if !runner.startsOn(selectedModel, node: node.node), let home = selectedModel.home_node {
+            return "Runs on \(runner.hostName(home)) only"
+        }
         return runner.requiresBothSparks(selectedModel)
             ? "Selected model uses both Sparks" : "Start \(selectedModel.label)"
     }

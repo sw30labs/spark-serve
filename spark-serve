@@ -133,6 +133,20 @@ def home_host(cfg: dict, model: dict) -> str | None:
     return str(cfg["cluster"].get(node)) if node in ("head", "worker") and cfg["cluster"].get(node) else None
 
 
+def home_node_guard(cfg: dict, mid: str, model: dict, node: str | None) -> None:
+    """A card pinned with `home_node` starts on that Spark only; bare `up` would place it on head."""
+    home = model.get("home_node")
+    if home is None:
+        return
+    if home not in ("head", "worker"):
+        raise ControllerError(f"{mid}: home_node must be head or worker")
+    selected = node or ("head" if int(model.get("nnodes") or cfg["cluster"].get("nnodes") or 2) == 1 else "both")
+    if selected != home:
+        where = home_host(cfg, model) or home
+        raise ControllerError(f"{mid} runs on its home Spark {where} only (home_node = \"{home}\"); "
+                              f"use --node {home}. Nothing was started or stopped.")
+
+
 def resolve_model(cfg: dict, name: str) -> tuple[str, dict]:
     models = cfg.get("models") or {}
     key = name.strip().lower()
@@ -2226,6 +2240,7 @@ def cmd_up(
             refusal = launch_refusal(mid, model)
             if refusal:
                 raise ControllerError(refusal)
+            home_node_guard(cfg, mid, model, node)
             validate_server_wrapper(mid, model)
             selected, hosts = placement(cfg, model, node)
             scoped = launch_config(cfg, mid, selected)

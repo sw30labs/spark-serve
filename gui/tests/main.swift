@@ -45,6 +45,8 @@ check(ModelCardFacts.cardOnlyHelp(cardOnly).contains("does not start or stop it"
 check(sampleModel("x", "X").launch == nil, "Older CLI output stays launchable")
 let batchEntry = try decoder.decode(ModelEntry.self, from: Data(#"{"id":"pika-h3-flex","label":"Pika H3 Flex","aliases":[],"served_name":"","ctx":0,"image":"","notes":"","wrapper":"batch","hermes_provider":"spark","backend":"batch","topology":"single","launch":true,"home_host":"sparktwo","home_node":"worker","batch":{"resolutions":["480p","768p"],"aspects":["16:9","9:16"],"duration_min":5,"duration_max":15,"default_resolution":"480p","default_aspect":"16:9","default_duration":5,"default_seed":42,"expected_minutes":20}}"#.utf8))
 check(batchEntry.batch?.duration_max == 15 && batchEntry.home_node == "worker", "Batch form decodes")
+check(batchEntry.startsOn("worker") && !batchEntry.startsOn("head"), "A home_node card starts only on its home Spark")
+check(sampleModel("x", "X").startsOn("head") && sampleModel("x", "X").startsOn("worker"), "An unpinned card starts on either Spark")
 let running = try decoder.decode(BatchJobView.self, from: Data(#"{"id":"20261105-210000","model":"pika-h3-flex","label":"Pika","host":"sparktwo","output":"~/o.mp4","previous":"qwen","launched_at":0,"job":{"phase":"running","started_at":0}}"#.utf8))
 check(BatchFacts.isActive(running), "A running job is active")
 check(BatchFacts.title(running, now: 600) == "Pika: rendering on sparktwo · 10 min", "Running title shows minutes")
