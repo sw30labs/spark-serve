@@ -144,8 +144,8 @@ struct OverviewView: View {
     }
 
     @ViewBuilder private func sparkContent(now: Date) -> some View {
-        // One card per row; the column sets the width.
-        LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)],
+        // One column per Spark, side by side.
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .top), GridItem(.flexible(), alignment: .top)],
                   alignment: .leading, spacing: 12) {
             ForEach(["head", "worker"], id: \.self) { node in
                 HostResourceCard(
@@ -177,7 +177,8 @@ struct OverviewView: View {
     }
 
     @ViewBuilder private func strixContent(now: Date) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)],
+        // One column per Strix box, side by side.
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: max(1, min(2, strix.boxes.count))),
                   alignment: .leading, spacing: 12) {
             ForEach(strix.boxes, id: \.host) { box in
                 StrixHostCard(store: strix, host: box.host, now: now)
