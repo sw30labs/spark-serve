@@ -238,6 +238,7 @@ check(svcStore.choices(engine: "halogen").map(\.id) == ["svc-halogen"] && svcSto
       "An always-on card that serves a halogen model sits in the Halogen column, still as a service")
 check(!svcStore.choices(engine: "service").map(\.id).contains("svc-halogen"), "It is not shown twice")
 check(StrixFacts.engines.map(\.1) == ["Halogen", "Cluster"], "No Lemonade or vLLM columns")
+check(svcStore.onDisk(svcStore.choices(engine: "service")[1], "two") == nil, "An always-on card without covers has no disk claim")
 svcStore.models = [svcLLM, svcEmbed]
 check(StrixFacts.engineTitle("service") == "Always on" && StrixFacts.columns.last?.0 == "service" && !StrixFacts.engineIDs.contains("service"), "Services are a column, not a halo-ctl engine")
 check(ModelCardFacts.runtimeTitle(wrapper: "service") == "llama.cpp · systemd" && ModelCardFacts.sparkTitle(topology: "strix-service") == "Strix Halo", "Service cards name their runtime and box kind")

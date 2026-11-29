@@ -308,6 +308,15 @@ final class StrixStore: ObservableObject {
     /// nil when the box cannot say (no reading, or a halo-ctl without `models`).
     func onDisk(_ choice: StrixChoice, _ host: String) -> Bool? {
         guard let available = box(host)?.available else { return nil }
+        if choice.engine == "service" {
+            // An always-on card is on a box's disk when a copy it covers is; without covers, unknown.
+            let covers = models.first { $0.id == choice.id }?.covers ?? []
+            guard !covers.isEmpty else { return nil }
+            return covers.contains { cover in
+                let parts = cover.split(separator: ":", maxSplits: 1).map(String.init)
+                return parts.count == 2 && (available[parts[0]] ?? []).contains { $0.id == parts[1] }
+            }
+        }
         return (available[choice.engine] ?? []).contains { $0.id == choice.ctlID }
     }
 
