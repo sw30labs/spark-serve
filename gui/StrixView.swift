@@ -51,6 +51,7 @@ struct StrixService: Codable, Hashable {
     let url: String?
     var served_context: Int? = nil
     var outputs: [String]? = nil
+    var metrics: StrixMetrics? = nil
 
     static func == (a: StrixService, b: StrixService) -> Bool { a.id == b.id && a.phase == b.phase && a.model == b.model }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -325,6 +326,16 @@ final class StrixStore: ObservableObject {
         models.first { $0.id == choice.id }?.home_host
     }
 
+    /// A cluster card that runs llama-server on one box alone: it needs no RPC worker on the peer.
+    func isSolo(_ choice: StrixChoice) -> Bool {
+        choice.engine == "cluster" && models.first { $0.id == choice.id }?.solo == true
+    }
+
+    /// The only box a card may start on (`box` in the catalog), or nil when either may.
+    func homeBox(_ choice: StrixChoice) -> String? {
+        choice.engine == "service" || isSolo(choice) || choice.catalogued ? models.first { $0.id == choice.id }?.home_host : nil
+    }
+
     func service(_ choice: StrixChoice, _ host: String) -> StrixService? {
         box(host)?.services?.first { $0.id == choice.id }
     }
@@ -395,10 +406,14 @@ final class StrixStore: ObservableObject {
             if let s = service(choice, host), s.phase == "mismatch" { return "\(s.unit) answers with \(s.model ?? "another model")" }
             return "Always on: systemd runs it on \(home); spark-serve never starts or stops it"
         }
+        if let home = homeBox(choice), home != host { return "Runs only on \(home)" }
         if b.isPinned { return "Always-on \((b.pinned ?? []).joined(separator: ", ")) here; spark-serve leaves \(host) alone" }
         if onDisk(choice, host) == false { return "Not on \(host)'s disk" }
         if serves(choice, host) { return b.phase == "ready" ? "Serving on \(host)" : "Starting on \(host)" }
-        if choice.engine == "cluster" {
+        if isSolo(choice) {
+            // llama-server on this box alone: the peer and its RPC worker are not involved.
+            if b.isWorker { return "Busy as a cluster worker; stop its master first" }
+        } else if choice.engine == "cluster" {
             guard let peerName = b.peer, let peer = box(peerName) else { return "The cluster needs two boxes" }
             if peer.error != nil { return "\(peerName), its worker, did not answer" }
             if peer.isPinned { return "\(peerName), its worker, runs always-on services" }
@@ -413,7 +428,9 @@ final class StrixStore: ObservableObject {
     func consequence(_ choice: StrixChoice, on host: String) -> String? {
         guard let b = box(host) else { return nil }
         var stops: [String] = []
-        if choice.engine == "cluster" {
+        if isSolo(choice) {
+            if b.isServing { stops.append("\(StrixFacts.engineTitle(b.engine)) on \(host)") }
+        } else if choice.engine == "cluster" {
             if let peerName = b.peer, let peer = box(peerName), peer.isServing {
                 stops.append("\(peer.role == "master" ? "the cluster" : StrixFacts.engineTitle(peer.engine)) on \(peerName)")
             }
@@ -830,8 +847,9 @@ struct StrixView: View {
                     // A pinned master leaves one cluster button; other engines still start on either box.
                     // An always-on card has only its own box.
                     ForEach(store.boxes.filter {
-                        (choice.engine != "cluster" || store.master == nil || $0.host == store.master)
+                        (choice.engine != "cluster" || store.isSolo(choice) || store.master == nil || $0.host == store.master)
                             && (choice.engine != "service" || $0.host == store.serviceBox(choice))
+                            && (store.homeBox(choice) == nil || $0.host == store.homeBox(choice))
                     }, id: \.host) { box in
                         startButton(choice, box.host)
                     }
@@ -877,7 +895,7 @@ struct StrixView: View {
     private func startButton(_ choice: StrixChoice, _ host: String) -> some View {
         let blocker = store.blocker(choice, on: host)
         let consequence = store.consequence(choice, on: host)
-        let title = choice.engine == "cluster" ? "Start with \(host) as master" : "Start on \(host)"
+        let title = choice.engine == "cluster" && !store.isSolo(choice) ? "Start with \(host) as master" : "Start on \(host)"
         return VStack(alignment: .leading, spacing: 4) {
             if store.serves(choice, host) {
                 Label((store.servingPhase(choice, host) == "ready" ? "Serving on \(host)" : "Starting on \(host)…")
@@ -1113,7 +1131,7 @@ struct StrixMenuSection: View {
 
     /// The widget marks the serving model; here a disabled entry also says why, and an enabled one what it stops.
     private func menuTitle(_ choice: StrixChoice, _ host: String) -> String {
-        let role = choice.engine == "cluster" ? " (this box as master)" : ""
+        let role = choice.engine == "cluster" && !store.isSolo(choice) ? " (this box as master)" : ""
         if store.serves(choice, host) { return "✓ " + choice.label + role }
         let note = store.blocker(choice, on: host) ?? store.consequence(choice, on: host)
         return choice.label + role + (note.map { " — \($0)" } ?? "")
@@ -1131,6 +1149,14 @@ extension StrixStore {
 
     /// Boxes with a workload of their own; the cluster's worker shows on its master's card.
     var servingHosts: [String] { boxes.filter(\.isServing).map(\.host) }
+
+    /// Always-on services that are up or coming up (ADR 0019), box by box; halo-ctl does not see them.
+    var liveServices: [(host: String, service: StrixService)] {
+        boxes.filter { $0.error == nil }.flatMap { box in box.liveServices.map { (host: box.host, service: $0) } }
+    }
+
+    /// Anything serving on a Strix box: a halo-ctl engine or an always-on service.
+    var anythingServing: Bool { !servingHosts.isEmpty || !liveServices.isEmpty }
 }
 
 struct StrixHostCard: View {
@@ -1239,6 +1265,49 @@ struct StrixWorkloadCard: View {
                 Text("The cluster's llama-server publishes no counters unless it runs with --metrics; — means not reported.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.15)))
+    }
+}
+
+/// An always-on service (ADR 0019) on the Overview: same frame as a halo-ctl workload card.
+struct StrixServiceWorkloadCard: View {
+    @ObservedObject var store: StrixStore
+    let host: String
+    let service: StrixService
+    let now: Date
+    private var m: StrixMetrics? { service.metrics }
+    private var embeddings: Bool { (service.outputs ?? []).contains("embeddings") }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(service.label).font(.headline).textSelection(.enabled)
+                    Text("\(host) · Always on · \(service.unit)").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                ReadingState(state: store.readingState(host, now: now) == "stale" ? "stale" : service.phase)
+            }
+            if let url = service.url {
+                Text(url).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                MetricTile(title: "Model", value: service.model ?? "—")
+                MetricTile(title: "Context (served)", value: service.served_context.map {
+                    ModelCardFacts.contextTitle(ctx: $0, backend: "service") } ?? "—")
+                    .help("Reported by the running server, not the catalog.")
+                if !embeddings {
+                    MetricTile(title: "Running / waiting", value: "\(MetricFormat.number(m?.active, digits: 0)) / \(MetricFormat.number(m?.queued, digits: 0))")
+                    MetricTile(title: "KV cache", value: MetricFormat.number(m?.kv_pct, suffix: "%"))
+                }
+            }
+            Text(embeddings ? "Embeddings endpoint. systemd keeps it up; spark-serve never starts or stops it."
+                            : "systemd keeps it up; spark-serve never starts or stops it. — means not reported.")
+                .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .topLeading)

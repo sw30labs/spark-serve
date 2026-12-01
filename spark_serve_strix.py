@@ -73,6 +73,13 @@ def hosts(cfg: dict) -> list[str]:
     return list(names)
 
 
+def lan_host(cfg: dict, host: str) -> str:
+    """The name LAN clients use for a box's base URLs: `[strix] lan_hosts` when it maps one, else the SSH alias.
+
+    The Minisforum's SSH alias (strix-minisforum) is not in DNS; its own hostname is amd-halo."""
+    return str((site(cfg).get("lan_hosts") or {}).get(host) or host)
+
+
 def pinned_master(cfg: dict) -> str | None:
     """The box pinned as the cluster's master by `[strix] master`, or None when either may be."""
     pinned = site(cfg).get("master")
@@ -294,14 +301,19 @@ services = []
 for sid, unit, sport, auth in SERVICES:
     item = {"id": sid, "unit": unit, "port": sport, "model": None, "served_context": None,
             "active": sh("systemctl", "--user", "is-active", unit).strip() or "unknown"}
+    listed = {}
     try:
-        item["model"] = json.loads(get("http://127.0.0.1:%%s/v1/models" %% sport, auth))["data"][0].get("id")
+        listed = json.loads(get("http://127.0.0.1:%%s/v1/models" %% sport, auth))["data"][0]
+        item["model"] = listed.get("id")
     except Exception:
         pass
     try:
         item["served_context"] = (json.loads(get("http://127.0.0.1:%%s/props" %% sport, auth)).get("default_generation_settings") or {}).get("n_ctx")
     except Exception:
         pass
+    # Halogen has no /props; its /v1/models entry carries the served context.
+    if not item["served_context"] and isinstance(listed, dict):
+        item["served_context"] = listed.get("max_model_len") or listed.get("context_length")
     item["counters"] = count(get("http://127.0.0.1:%%s/metrics" %% sport, auth))
     services.append(item)
 print(json.dumps({"state": state, "stats": stats, "served_context": served, "counters": count(text),
@@ -374,7 +386,7 @@ def _service(cfg: dict, host: str, raw: dict) -> dict:
     port = raw.get("port") or model.get("port")
     return {"id": raw.get("id"), "label": model.get("label") or raw.get("id"), "unit": raw.get("unit"),
             "active": active, "phase": phase, "model": served, "port": port,
-            "url": f"http://{host}:{int(port)}/v1" if port else None,
+            "url": f"http://{lan_host(cfg, host)}:{int(port)}/v1" if port else None,
             "served_context": raw.get("served_context"),
             "outputs": list(model.get("outputs") or []),
             "metrics": _metrics(SERVICE, {}, raw.get("counters") or {})}
@@ -403,7 +415,7 @@ def _box(cfg: dict, host: str) -> dict:
             "model_id": model_id,
             # A solo cluster card runs llama-server on this box alone: no RPC worker on the peer.
             "solo": bool(engine == "cluster" and (models(cfg).get(model_id) or {}).get("solo")),
-            "url": f"http://{host}:{int(port)}/v1" if engine in ENGINES and port else None,
+            "url": f"http://{lan_host(cfg, host)}:{int(port)}/v1" if engine in ENGINES and port else None,
             "served_context": raw.get("served_context"),
             "resources": {key: stats.get(key) for key in (
                 "ram_free_gib", "ram_total_gib", "gtt_used_gib", "gtt_total_gib",
@@ -660,9 +672,11 @@ def connection(cfg: dict, host: str | None = None) -> dict:
         ready = [s for s in me.get("services") or [] if s["phase"] == "ready"]
         if not ready:
             raise StrixError(f"nothing is serving on {host}")
-        # Always-on llama-servers take no key; the first is the catalog's first service on the box.
+        # The first is the catalog's first service on the box. Keyless llama-servers get no key;
+        # a Halogen service (needs_bearer) gets the box's, as halo-ctl engines do.
+        first = models(cfg).get(ready[0]["id"]) or {}
         return {"host": me["host"], "engine": SERVICE, "base_url": ready[0]["url"], "model": ready[0]["model"],
-                "api_key": None, "unit": ready[0]["unit"],
+                "api_key": api_key(cfg, me["host"]) if needs_bearer(first) else None, "unit": ready[0]["unit"],
                 "services": [{"id": s["id"], "label": s["label"], "unit": s["unit"], "model": s["model"],
                               "base_url": s["url"], "outputs": s["outputs"]} for s in ready]}
     model = models(cfg).get(me["model_id"]) or {}
@@ -812,7 +826,10 @@ def catalog(cfg: dict, performance: dict, dates: dict | None = None) -> list[dic
             "served_name": m.get("served_name", ""), "ctx": int(m.get("max_model_len") or 0),
             "image": m.get("engine_model") or m.get("unit") or m.get("engine", ""), "notes": m.get("notes", ""),
             "backend": m.get("engine", ""),
-            "topology": {"cluster": "strix-cluster", SERVICE: "strix-service"}.get(m.get("engine"), "strix"),
+            # A solo cluster card runs llama-server on its own box: one Strix Halo, no RPC worker.
+            "topology": "strix" if m.get("engine") == "cluster" and m.get("solo")
+                        else {"cluster": "strix-cluster", SERVICE: "strix-service"}.get(m.get("engine"), "strix"),
+            "solo": bool(m.get("engine") == "cluster" and m.get("solo")),
             "wrapper": m.get("engine", ""), "hermes_provider": "", "performance": performance.get(mid),
             "quant": m.get("quant"), "quant_bits": m.get("quant_bits"),
             "quant_scope": m.get("quant_scope"), "quant_detail": m.get("quant_detail"),

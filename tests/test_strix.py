@@ -778,3 +778,29 @@ def test_retired_disk_copies_are_not_offered():
     assert out["vllm"] == [] and out["halogen"] == [{"id": "a", "label": "A"}]
     assert strix._available(DISK)["vllm"] == [{"id": "org/c", "label": "C"}]
     assert strix.retired(CFG) == set()
+
+
+# --- 2026-11-30: Halogen service bearer, LAN names, solo cluster cards ---
+
+def test_connection_of_a_halogen_service_carries_the_box_key(boxes):
+    serve_halogen(boxes())
+    details = strix.connection(HALOGEN_SERVICE, "two")
+    assert (details["engine"], details["base_url"], details["api_key"]) == ("service", "http://two:8731/v1", "key-two")
+
+
+def test_lan_hosts_rename_base_urls_but_not_ssh_targets(boxes):
+    cfg = {"strix": {**HALOGEN_SERVICE["strix"], "lan_hosts": {"two": "two.lan"}}}
+    fake = serve_halogen(boxes())
+    two = by_host(strix.status(cfg))["two"]
+    assert two["services"][0]["url"] == "http://two.lan:8731/v1"
+    assert {h for h, _ in fake.calls} <= {"one", "two"}
+    assert strix.lan_host(cfg, "one") == "one" and strix.lan_host(CFG, "two") == "two"
+
+
+def test_solo_cluster_cards_are_one_box_in_the_catalog():
+    cfg = {"strix": {"hosts": ["one", "two"], "models": {
+        **MODELS, "q-solo": {"label": "Q solo", "engine": "cluster", "solo": True, "box": "one",
+                             "served_name": "q4", "port": 8081, "max_model_len": 131072}}}}
+    items = {i["id"]: i for i in strix.catalog(cfg, {})}
+    assert (items["q-solo"]["topology"], items["q-solo"]["solo"], items["q-solo"]["home_host"]) == ("strix", True, "one")
+    assert (items["halo-q"]["topology"], items["halo-q"]["solo"]) == ("strix-cluster", False)

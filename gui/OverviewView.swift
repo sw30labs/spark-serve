@@ -105,7 +105,7 @@ struct OverviewView: View {
     @EnvironmentObject var macmini: MacMiniStore
 
     private var macsShown: Bool { macos.configured || macmini.configured }
-    private var strixServing: Bool { strix.configured && !strix.servingHosts.isEmpty }
+    private var strixServing: Bool { strix.configured && strix.anythingServing }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { context in
@@ -199,11 +199,15 @@ struct OverviewView: View {
                 StrixHostCard(store: strix, host: box.host, now: now)
             }
         }
-        SectionSubheader(title: "Serving workloads", detail: "One card per serving box")
+        SectionSubheader(title: "Serving workloads", detail: "One card per serving box or always-on service")
         if strixServing {
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)], spacing: 12) {
                 ForEach(strix.servingHosts, id: \.self) { host in
                     StrixWorkloadCard(store: strix, host: host, now: now)
+                }
+                // Always-on systemd services (ADR 0019) serve outside halo-ctl, so the box reads "stopped" to it.
+                ForEach(strix.liveServices, id: \.service.id) { item in
+                    StrixServiceWorkloadCard(store: strix, host: item.host, service: item.service, now: now)
                 }
             }
         } else {

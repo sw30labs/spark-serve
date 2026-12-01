@@ -37,6 +37,8 @@ struct ModelEntry: Identifiable, Codable {
     /// Strix always-on services (ADR 0019): the systemd unit, and `<engine>:<id>` disk copies the card stands for.
     var unit: String? = nil
     var covers: [String]? = nil
+    /// Strix cluster cards that run llama-server on their own box alone (no RPC worker on the peer).
+    var solo: Bool? = nil
     /// YYYY-MM-DD the entry last changed, and where that date came from (spark_serve_freshness.py).
     var updated: String? = nil
     var updated_source: String? = nil

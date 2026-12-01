@@ -322,3 +322,30 @@ var tieB = sampleModel("macmini-t2", "T2"); tieB.performance = try joulePerf(80,
 check(JouleFacts.bestID([tieA, tieB]) == "macos-t1", "A tie keeps a single badge on the first card")
 print("Per-joule badge smoke passed.")
 
+
+// 2026-11-30: Overview counts always-on services; a solo cluster card needs no worker.
+let svcBoxJSON = { (host: String, peer: String, services: String, pinned: String) -> String in
+    #"{"host":"\#(host)","engine":"none","phase":"stopped","model":"","port":null,"engines":{"cluster":"stopped"},"inference":"off","model_id":null,"url":null,"served_context":null,"resources":null,"metrics":null,"available":{"halogen":[],"cluster":[{"id":"q4","label":"Q4"}],"lemonade":[],"vllm":[]},"rpc_worker":"inactive","rpc_clients":0,"role":null,"peer":"\#(peer)","error":null,"services":\#(services),"pinned":\#(pinned)}"#
+}
+let amdServices = #"[{"id":"amd-llm","label":"Flash (always on)","unit":"halogen.service","active":"active","phase":"ready","model":"flash","port":8731,"url":"http://amd:8731/v1","served_context":262144,"outputs":[],"metrics":{"active":0,"queued":0,"kv_pct":44.2,"avg_gen_tps":null,"avg_prompt_tps":null,"last_gen_tps":null,"draft_accept_pct":null}}]"#
+let soloSite = { (msfServices: String, msfPinned: String) throws -> StrixSite in
+    try decoder.decode(StrixSite.self, from: Data(#"{"boxes":[\#(svcBoxJSON("msf", "amd", msfServices, msfPinned)),\#(svcBoxJSON("amd", "msf", amdServices, #"["halogen.service"]"#))],"cluster":null,"master":"msf"}"#.utf8))
+}
+var soloCard = ModelEntry(id: "q-solo", label: "Q4 solo", aliases: [], served_name: "q4", ctx: 131072, image: "cluster",
+                          notes: "", wrapper: "cluster", hermes_provider: "", backend: "cluster", topology: "strix", ctl_id: "q4")
+soloCard.solo = true; soloCard.home_host = "msf"
+let soloStore = StrixStore()
+soloStore.models = [soloCard]
+soloStore.apply(try soloSite("[]", "[]"), at: Date())
+let soloChoice = soloStore.choices(engine: "cluster")[0]
+check(soloStore.isSolo(soloChoice) && soloStore.blocker(soloChoice, on: "msf") == nil, "A solo cluster card starts on its box although the peer is pinned")
+check(soloStore.blocker(soloChoice, on: "amd") == "Runs only on msf", "A solo card is not offered on the other box")
+check(soloStore.consequence(soloChoice, on: "msf") == nil, "A solo start stops nothing on the peer")
+check(soloStore.servingHosts.isEmpty && soloStore.liveServices.map(\.service.id) == ["amd-llm"] && soloStore.anythingServing,
+      "The Overview counts an always-on service as serving")
+check(soloStore.liveServices.first?.service.metrics?.kv_pct == 44.2, "Service metrics decode for the Overview card")
+let inkling = #"[{"id":"msf-inkling","label":"Inkling (always on)","unit":"halogen-inkling.service","active":"active","phase":"ready","model":"inkling-2-mini","port":8732,"url":"http://msf.lan:8732/v1","served_context":524288,"outputs":[]}]"#
+soloStore.apply(try soloSite(inkling, #"["halogen-inkling.service"]"#), at: Date())
+check(soloStore.blocker(soloChoice, on: "msf") == "Always-on halogen-inkling.service here; spark-serve leaves msf alone", "A pinned box blocks the solo card with the reason")
+check(soloStore.liveServices.map(\.host) == ["msf", "amd"] && soloStore.summary(soloStore.box("msf")!) == "Always on · inkling-2-mini", "Both boxes' services show")
+print("Strix always-on Overview and solo cluster smoke passed.")
