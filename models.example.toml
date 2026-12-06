@@ -641,3 +641,37 @@ modalities = ["text", "image"]
 hermes_supports_vision = true
 notes = "Card only (launch = false). oMLX 0.8.5 on this Mac Studio (Mac15,14, 80-core M3 Ultra), weights already at /Volumes/DATA/omlx/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp @29cb24835d3c523ee1a1ebc70e29a33d450f61c0 (HF tree confirmed, not re-downloaded). Bench 2026-12-05 (thinking off, temperature 0, medians of 3; logs ~/qwen4-bench/run-mtp-on-nocache.txt and run-mtp-off.txt): decode 141.6 tok/s with MTP on, 119.7 tok/s with MTP off; cold prefill 2,604 tok/s (MTP on) / 2,695 tok/s (MTP off) on an ~8.6k-token prompt; cold TTFT 3.31 s (MTP on) / 3.20 s (MTP off). The 2,604 / 3.31 s figures are the MTP-on cold run; a same-session cached prefill in run-mtp-on.txt is not the headline. spark-serve has no oMLX launcher, so this is a card-only entry (Start stays off). Port 8107 is reserved for a future non-8000 listener; port 8000 is the live oMLX server and is never used."
 
+# A second Mac driven over SSH (spark-serve macmini …). Same card fields as
+# [macos.models.*]. host is the LAN address the cards bind and are probed on;
+# ssh is an alias in ~/.ssh/config with a pinned host key (BatchMode).
+[macmini]
+name = "Mac mini"
+product = "Mac16,11"
+chip = "M4 Pro"
+memory_gb = 64
+host = "192.0.2.40"                    # example address; use the mini's LAN address
+ssh = "mac-mini"                       # ~/.ssh/config alias
+splash = "/opt/homebrew/bin/splash"
+weights_root = "~/local-models/splash" # expanded on the mini
+reserved_ports = [8000]
+
+[macmini.models.macmini-qwen4-35b]
+label = "Qwen4-35B-A3B (4-bit)"
+aliases = ["macmini-qwen4", "mini-qwen4"]
+model = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"     # oMLX model id; needs Trust Remote Code
+format = "mlx"
+revision = "1818a053e7a73515b84be7661dd628c4db7e375f"
+speculative = "mtp-builtin"                         # MTP head is in the checkpoint; no DFlash2 draft
+backend = "omlx"
+launch = false
+run_hint = "Card only · oMLX — spark-serve does not start this card. Splash 1.7.4 does not serve Qwen4, and the oQ4e build was made with oMLX 0.8.5. Leave Inkling on :8106 running."
+model_dir = "~/local-models/splash/mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+port = 8107                                        # 8106 is Inkling (Splash); 8000 is reserved
+max_model_len = 1048576                            # native window
+quant = "oQ4e 4-bit"
+quant_bits = 4
+quant_scope = "all"
+quant_detail = "mlx-community Qwen4-35B-A3B-oQ4e-mtp @1818a053, oMLX 0.8.5 mixed-precision oQ4e. Effective 4.797 bits/weight on the language backbone and 4.958 on the full checkpoint (including the 20B n-gram table and the MTP head). 35.2 GB / 32.8 GiB with the n-gram table in memory, 22.4 GB / 20.9 GiB with SSD N-gram Offload. Trust Remote Code is required."
+modalities = ["text", "image"]
+hermes_supports_vision = true
+notes = "Card only (launch = false). 4-bit build sized for a 64 GB Mac mini that also runs a Splash card. Not served by spark-serve: Splash does not serve Qwen4. Unmeasured."
