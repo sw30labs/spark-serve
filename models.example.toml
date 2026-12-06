@@ -619,3 +619,26 @@ quant_detail = "Unsloth mixed-precision GGUF UD-Q4_K_XL, the variant Splash's mo
 modalities = ["text"]
 hermes_provider = "splash"
 notes = "Unmeasured. GGUF only, text only. Served on 127.0.0.1:8105. Point model_dir at the UD-Q4_K_XL file if the repo directory holds more than one variant."
+
+[macos.models.macos-qwen4-35b]
+label = "Qwen4-35B-A3B"
+aliases = ["qwen4-35b", "qwen4-35b-a3b", "qwen4"]
+model = "mlx-community/Qwen4-35B-A3B-oQ8e-mtp"     # oMLX model id; needs Trust Remote Code
+format = "mlx"
+revision = "29cb24835d3c523ee1a1ebc70e29a33d450f61c0"
+launch = false
+run_hint = "Card only. Benched with oMLX 0.8.5, not Splash. Do not run macos up: that starts splash serve. Leave the live oMLX server on :8000 alone. MTP is on by default; MTP=0 is an oMLX option."
+# The catalog schema requires draft_model. Qwen4's MTP head is in this checkpoint, so there is no DFlash2 draft. draft_dir is intentionally absent so the GUI Start button stays off.
+draft_model = "local/Qwen4-35B-A3B-no-dflash2-draft"
+draft_dir = "/Volumes/DATA/omlx/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp/.no-dflash2-draft"
+model_dir = "/Volumes/DATA/omlx/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp"
+port = 8107                                        # 8101-8106 are taken by Splash cards; 8107 was free and not listening
+max_model_len = 1048576                            # native window
+quant = "oQ8e 8-bit"
+quant_bits = 8
+quant_scope = "all"
+quant_detail = "mlx-community Qwen4-35B-A3B-oQ8e-mtp @29cb2483, oMLX 0.8.5 mixed-precision oQ8e. Effective 8.495 bits/weight on the language backbone and 8.736 on the full checkpoint (including the 20B n-gram table and 2B MTP head). Trust Remote Code is required. Thinking off for the bench. MTP on is the default; MTP=0 is an option."
+modalities = ["text", "image"]
+hermes_supports_vision = true
+notes = "Card only (launch = false). oMLX 0.8.5 on this Mac Studio (Mac15,14, 80-core M3 Ultra), weights already at /Volumes/DATA/omlx/models/mlx-community/Qwen4-35B-A3B-oQ8e-mtp @29cb24835d3c523ee1a1ebc70e29a33d450f61c0 (HF tree confirmed, not re-downloaded). Bench 2026-12-05 (thinking off, temperature 0, medians of 3; logs ~/qwen4-bench/run-mtp-on-nocache.txt and run-mtp-off.txt): decode 141.6 tok/s with MTP on, 119.7 tok/s with MTP off; cold prefill 2,604 tok/s (MTP on) / 2,695 tok/s (MTP off) on an ~8.6k-token prompt; cold TTFT 3.31 s (MTP on) / 3.20 s (MTP off). The 2,604 / 3.31 s figures are the MTP-on cold run; a same-session cached prefill in run-mtp-on.txt is not the headline. spark-serve has no oMLX launcher, so Start is left off (no DFlash2 draft path). Port 8107 is reserved for a future non-8000 listener; port 8000 is the live oMLX server and is never used."
+
