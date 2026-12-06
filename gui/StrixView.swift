@@ -653,6 +653,8 @@ final class StrixStore: ObservableObject {
 enum StrixFacts {
     // Lemonade and vLLM columns removed 2026-11-29 (lemond disabled on the Minisforum; no catalog cards).
     // `strix up lemonade:<id>` / `vllm:<id>` still work from the CLI.
+    // Cluster column removed 2026-12-06 (tab layout only). Cluster models stay in the
+    // catalog and CLI (`strix up cluster:<id>`); the menu bar still lists them.
     static let engines = [("halogen", "Halogen"), ("cluster", "Cluster")]
     static let engineIDs = Set(engines.map(\.0))
 
@@ -666,11 +668,14 @@ enum StrixFacts {
             return parts[0]
         }.first
     }
-    /// The Strix tab's card columns: halo-ctl's engines, then always-on services (ADR 0019).
-    static let columns = engines + [("service", "Always on")]
+    /// The Strix tab's card columns: halo-ctl engines that still have a column,
+    /// then always-on services (ADR 0019). Cluster is not shown here.
+    static let columns = engines.filter { $0.0 != "cluster" } + [("service", "Always on")]
 
     static func engineTitle(_ engine: String?) -> String {
-        columns.first { $0.0 == engine }?.1 ?? engine ?? "—"
+        engines.first { $0.0 == engine }?.1
+            ?? columns.first { $0.0 == engine }?.1
+            ?? engine ?? "—"
     }
 
     static func phaseColor(_ phase: String?) -> Color {
