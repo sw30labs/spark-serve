@@ -80,7 +80,8 @@ def _probe(cfg: dict) -> dict:
     for mid, model in models(cfg).items():
         port = mac.card_port(model, mid)
         for key, path in (("model", mac.model_dir(view, model)), ("draft", mac.draft_dir(view, model))):
-            lines.append(f"test -e {shlex.quote(path)} && echo 'DISK {mid} {key}'")
+            if path:  # built-in MTP cards have no draft directory
+                lines.append(f"test -e {shlex.quote(path)} && echo 'DISK {mid} {key}'")
         rec = f'"$HOME/Library/Application Support/Splash/runtime/serve-{port}.json"'
         lines.append(f"if [ -f {rec} ]; then printf 'REC {mid} '; tr -d '\\n' < {rec}; echo; fi")
     lines.append("ps -axww -o pid=,command= | awk '/[Ss]plash/ && / --port / && / --model / && !/awk/ {print \"PS \" $0}'")
@@ -133,13 +134,21 @@ def server_view(cfg: dict, mid: str, model: dict, facts: dict) -> dict:
     if phase == "ready" and not pid:
         error = mac.UNVERIFIED_STOP
     target, draft = mac.model_dir(view_cfg, model), mac.draft_dir(view_cfg, model)
-    weights, draft_ok = (mid, "model") in facts["disk"], (mid, "draft") in facts["disk"]
+    builtin = mac.has_builtin_mtp(model)
+    weights = (mid, "model") in facts["disk"]
+    draft_ok = True if builtin else (mid, "draft") in facts["disk"]
+    # Same card fields as the Mac Studio view, so card-only (oMLX, built-in MTP) entries read the same.
     return {
         "id": mid, "label": model.get("label") or mid, "phase": phase, "port": port, "host": host,
         "url": f"http://{host}:{port}/v1" if phase in {"ready", "starting"} else None,
-        "model": model["model"], "format": model.get("format"), "draft_model": model.get("draft_model"),
-        "model_dir": target, "draft_dir": draft, "model_on_disk": weights, "draft_on_disk": draft_ok,
-        "on_disk": weights and draft_ok, "pid": pid if phase != "busy" else None,
+        "model": model["model"], "format": model.get("format"),
+        "draft_model": model.get("draft_model") if mac.requires_draft(model) else None,
+        "model_dir": target, "draft_dir": draft or "", "model_on_disk": weights, "draft_on_disk": draft_ok,
+        "on_disk": weights if builtin else weights and draft_ok,
+        "mtp_builtin": builtin, "speculative": mac.speculative_mode(model),
+        "launch": mac.launchable_splash(model), "launch_note": mac.launch_note(model),
+        "backend": mac.card_backend(model), "disk_note": mac.disk_note(model, weights, draft_ok),
+        "pid": pid if phase != "busy" else None,
         "port_busy": phase == "busy", "error": error,
     }
 
@@ -169,6 +178,8 @@ def status(cfg: dict) -> dict:
 def up(cfg: dict, name: str, emit=None, *, ready_timeout: float = mac.READY_SECONDS) -> dict:
     emit = emit or (lambda event: None)
     mid, model = resolve(cfg, name)
+    if not mac.launchable_splash(model):
+        raise MacMiniError(mac.launch_note(model) or f"{mid} is a catalog card only; spark-serve does not start it")
     port, host = mac.card_port(model, mid), site(cfg)["host"]
     facts = _probe(cfg)
     if not facts["reachable"]:

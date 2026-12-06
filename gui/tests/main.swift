@@ -237,10 +237,13 @@ svcStore.models = [svcLLM, svcEmbed, svcHalo]
 check(svcStore.choices(engine: "halogen").map(\.id) == ["svc-halogen"] && svcStore.choices(engine: "halogen")[0].engine == "service",
       "An always-on card that serves a halogen model sits in the Halogen column, still as a service")
 check(!svcStore.choices(engine: "service").map(\.id).contains("svc-halogen"), "It is not shown twice")
-check(StrixFacts.engines.map(\.1) == ["Halogen", "Cluster"], "No Lemonade or vLLM columns")
+check(StrixFacts.engines.map(\.1) == ["Halogen", "Cluster"], "No Lemonade or vLLM columns; Cluster stays an engine")
+check(StrixFacts.columns.map(\.1) == ["Halogen", "Always on"], "The Strix tab has no Cluster column")
+check(StrixFacts.menuEngines.map(\.1) == ["Halogen"], "The menu bar has no per-host Cluster submenu")
+check(!StrixFacts.menuEngines.map(\.0).contains("cluster"), "Cluster stays a CLI engine, not a menu-bar submenu")
 check(svcStore.onDisk(svcStore.choices(engine: "service")[1], "two") == nil, "An always-on card without covers has no disk claim")
 svcStore.models = [svcLLM, svcEmbed]
-check(StrixFacts.engineTitle("service") == "Always on" && StrixFacts.columns.last?.0 == "service" && !StrixFacts.engineIDs.contains("service"), "Services are a column, not a halo-ctl engine")
+check(StrixFacts.engineTitle("cluster") == "Cluster" && StrixFacts.engineTitle("service") == "Always on" && StrixFacts.columns.last?.0 == "service" && !StrixFacts.engineIDs.contains("service"), "Services are a column, not a halo-ctl engine; Cluster keeps its title off the tab")
 check(ModelCardFacts.runtimeTitle(wrapper: "service") == "llama.cpp · systemd" && ModelCardFacts.sparkTitle(topology: "strix-service") == "Strix Halo", "Service cards name their runtime and box kind")
 check(ModelCardFacts.outputTitle(svcEmbed.outputs!) == "Makes embeddings", "The embedding card says what it makes")
 check(svcStore.hermesEndpoint(svcChoices[0]) == StrixHermesEndpoint(host: "two", url: "http://two:8080/v1", model: "llm"), "A ready always-on service can be handed to Hermes")
@@ -320,6 +323,13 @@ check(JouleFacts.badgeHelp(studioA.performance!).contains("57.3 W") && JouleFact
 var tieA = sampleModel("macos-t1", "T1"); tieA.performance = try joulePerf(100, 50, 2.0)
 var tieB = sampleModel("macmini-t2", "T2"); tieB.performance = try joulePerf(80, 40, 2.0)
 check(JouleFacts.bestID([tieA, tieB]) == "macos-t1", "A tie keeps a single badge on the first card")
+// Every Mac card carries a tokens-per-joule line: the measured value with watts and date, or a dash with the reason.
+check(JouleFacts.cardLine(studioA.performance, cardOnly: false) == "5.29 tok/J · 57.3 W · 2026-11-29", "A measured card shows tok/J, watts and the capture date")
+check(JouleFacts.cardLine(studioB.performance, cardOnly: false).hasPrefix("2.49 tok/J"), "Every measured card shows its own tok/J, not only the best one")
+check(JouleFacts.cardLine(noPower.performance, cardOnly: false).hasPrefix("— tok/J"), "tokens_per_joule without watts shows a dash")
+check(JouleFacts.cardLine(nil, cardOnly: true).contains("oMLX card"), "A card-only entry says why it has no tok/J")
+check(JouleFacts.cardLine(unmeasuredJ.performance, cardOnly: false) == "— tok/J · not measured yet", "An unmeasured served card shows a dash and the reason")
+check(JouleFacts.cardHelp(studioA.performance, cardOnly: false).contains("CPU+GPU+ANE"), "The per-card tooltip names the power source")
 print("Per-joule badge smoke passed.")
 
 

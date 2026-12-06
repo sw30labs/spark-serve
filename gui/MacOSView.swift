@@ -565,7 +565,8 @@ struct MacOSView: View {
             if let model = store.models.first(where: { $0.id == server.id }) {
                 ModelCard(model: model, isSelected: selected == server.id,
                           isCurrent: server.phase == "ready" || server.phase == "starting", showNotes: true,
-                          bestPerJoule: bestPerJouleID == server.id)
+                          bestPerJoule: bestPerJouleID == server.id,
+                          showJoule: true)
             } else {
                 Text(server.label).font(.headline)
             }

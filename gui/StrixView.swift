@@ -653,7 +653,13 @@ final class StrixStore: ObservableObject {
 enum StrixFacts {
     // Lemonade and vLLM columns removed 2026-11-29 (lemond disabled on the Minisforum; no catalog cards).
     // `strix up lemonade:<id>` / `vllm:<id>` still work from the CLI.
+    // Cluster column removed 2026-12-06 (tab layout only). Cluster models stay in the
+    // catalog and CLI (`strix up cluster:<id>`). The menu-bar per-host Cluster submenu
+    // was removed 2026-12-06 as well; start those models from the CLI.
     static let engines = [("halogen", "Halogen"), ("cluster", "Cluster")]
+    /// Per-host submenus in the menu bar extra: the same halo-ctl engines that still
+    /// have a Strix-tab column. Cluster is not offered here.
+    static let menuEngines = engines.filter { $0.0 != "cluster" }
     static let engineIDs = Set(engines.map(\.0))
 
     /// The engine column an always-on card belongs in: the one whose model it serves
@@ -666,11 +672,14 @@ enum StrixFacts {
             return parts[0]
         }.first
     }
-    /// The Strix tab's card columns: halo-ctl's engines, then always-on services (ADR 0019).
-    static let columns = engines + [("service", "Always on")]
+    /// The Strix tab's card columns: halo-ctl engines that still have a column,
+    /// then always-on services (ADR 0019). Cluster is not shown here.
+    static let columns = engines.filter { $0.0 != "cluster" } + [("service", "Always on")]
 
     static func engineTitle(_ engine: String?) -> String {
-        columns.first { $0.0 == engine }?.1 ?? engine ?? "—"
+        engines.first { $0.0 == engine }?.1
+            ?? columns.first { $0.0 == engine }?.1
+            ?? engine ?? "—"
     }
 
     static func phaseColor(_ phase: String?) -> Color {
@@ -1105,7 +1114,7 @@ struct StrixMenuSection: View {
                         Text(StrixFacts.errorText(error, host: box.host))
                         if let hint = StrixFacts.hint(error, host: box.host) { Text(hint) }
                     } else {
-                        ForEach(StrixFacts.engines, id: \.0) { engine, title in
+                        ForEach(StrixFacts.menuEngines, id: \.0) { engine, title in
                             Menu(title) {
                                 let list = store.menuChoices(engine: engine, on: box.host)
                                 if list.isEmpty { Text("No models on disk") }

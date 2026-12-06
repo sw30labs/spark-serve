@@ -253,6 +253,8 @@ struct ModelPerformance: Codable {
     var tokens_per_joule: Double? = nil
     /// Which power figure `watts` is, e.g. "macmon all_power (CPU+GPU+ANE)".
     var power_source: String? = nil
+    /// Date of the power capture when it differs from `measured_at` (a later short decode rerun).
+    var power_measured_at: String? = nil
 }
 
 enum ModelFamily: String, CaseIterable, Identifiable {
@@ -2263,6 +2265,26 @@ enum JouleFacts {
         return best?.0
     }
 
+    /// One line on every Mac card: the measured value, or a dash with the reason. Never an estimate.
+    static func cardLine(_ p: ModelPerformance?, cardOnly: Bool) -> String {
+        guard let p, let tpj = tokensPerJoule(p), let w = p.watts else {
+            return cardOnly ? "— tok/J · not measured (oMLX card, not served here)" : "— tok/J · not measured yet"
+        }
+        return String(format: "%.2f tok/J · %.1f W · %@", tpj, w, p.power_measured_at ?? p.measured_at)
+    }
+
+    static func cardHelp(_ p: ModelPerformance?, cardOnly: Bool) -> String {
+        guard let p, let tpj = tokensPerJoule(p), let w = p.watts else {
+            return cardOnly
+                ? "No power measurement: this card is not served by Splash, so decode tok/s was never captured against a power log."
+                : "No power measurement yet. Tokens per joule is decode tok/s divided by the mean package power during the decode run."
+        }
+        var parts = [String(format: "%.2f tokens per joule = decode tok/s ÷ %.1f W mean power during the decode run", tpj, w)]
+        parts.append("measured \(p.power_measured_at ?? p.measured_at)")
+        if let source = p.power_source { parts.append(source) }
+        return parts.joined(separator: " · ")
+    }
+
     static func badgeTitle(_ p: ModelPerformance) -> String? {
         guard let tpj = tokensPerJoule(p) else { return nil }
         return String(format: "Best per joule · %.2f tok/J", tpj)
@@ -2391,6 +2413,8 @@ struct ModelCard: View {
     let showNotes: Bool
     /// The Mac tabs set this on the one card with the best measured tokens per joule.
     var bestPerJoule: Bool = false
+    /// The Mac tabs show a tokens-per-joule line on every card: the value, or a dash with the reason.
+    var showJoule: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -2451,6 +2475,17 @@ struct ModelCard: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+            }
+            if showJoule {
+                let cardOnly = model.launch == false
+                HStack(spacing: 3) {
+                    Image(systemName: "bolt.fill").font(.system(size: 8, weight: .bold))
+                    Text(JouleFacts.cardLine(model.performance, cardOnly: cardOnly))
+                }
+                .font(.caption2)
+                .foregroundStyle(JouleFacts.tokensPerJoule(model.performance) == nil ? Color.secondary : Color(red: 0.2, green: 0.5, blue: 0.2))
+                .lineLimit(1)
+                .help(JouleFacts.cardHelp(model.performance, cardOnly: cardOnly))
             }
             if let updated = FreshnessFacts.cardTitle(model) {
                 Text(updated)
