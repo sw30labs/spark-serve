@@ -521,9 +521,9 @@ def test_shipped_catalog_matches_splash_and_keeps_port_8000():
     models = EXAMPLE["macos"]["models"]
     assert list(models) == [
         "macos-qwen38-27b", "macos-qwen36-35b", "macos-ornith-15-122b",
-        "macos-qwen38-flash-next", "macos-flint",
+        "macos-qwen38-flash-next", "macos-flint", "macos-qwen4-35b",
     ]
-    assert [models[mid]["port"] for mid in models] == [8101, 8102, 8103, 8104, 8105]
+    assert [models[mid]["port"] for mid in models] == [8101, 8102, 8103, 8104, 8105, 8107]
     assert 8000 in macos.reserved_ports(EXAMPLE)
     qwen = models["macos-qwen38-27b"]
     assert qwen["model"] == "mlx-community/Qwen3.8-27B-4bit"
@@ -548,7 +548,16 @@ def test_shipped_catalog_matches_splash_and_keeps_port_8000():
         assert (row["model"], row["draft_model"], row["format"]) == (model_id, draft, fmt)
         assert row["model_dir"] == f"{root}/{macos.repo_name(model_id)}"
         assert row["draft_dir"] == f"{root}/{draft}"
+    qwen4 = models["macos-qwen4-35b"]
+    assert qwen4["speculative"] == "mtp-builtin"
+    assert qwen4["backend"] == "omlx"
+    assert qwen4["launch"] is False
+    assert "draft_model" not in qwen4 and "draft_dir" not in qwen4
+    assert qwen4["model"] == "mlx-community/Qwen4-35B-A3B-oQ8e-mtp"
+    assert qwen4["port"] == 8107
     for mid in models:
+        if mid == "macos-qwen4-35b":
+            continue
         argv = macos.serve_argv(EXAMPLE, mid)
         assert [arg for arg in argv if arg.startswith("--")] == [
             "--model", "--model-dir", "--draft-model", "--host", "--port"]
@@ -970,3 +979,34 @@ def test_port_8000_is_never_probed_or_signalled(state, tmp_path, monkeypatch):
         assert 8000 not in binds
     finally:
         _kill_group(proc.pid)
+
+
+def test_builtin_mtp_skips_the_draft_and_refuses_splash_up(state, tmp_path):
+    cfg = card()
+    model = cfg["macos"]["models"]["m"]
+    model.pop("draft_model", None)
+    model.pop("draft_dir", None)
+    model["speculative"] = "mtp-builtin"
+    model["backend"] = "omlx"
+    model["launch"] = False
+    model["model_dir"] = str(tmp_path / "weights")
+    (tmp_path / "weights").mkdir()
+    macos._check_ports(cfg)
+    view = macos.server_view(cfg, "m", model, macos.reserved_ports(cfg))
+    assert view["on_disk"] is True and view["model_on_disk"] is True
+    assert view["draft_on_disk"] is True
+    assert view["draft_dir"] == ""
+    assert view["mtp_builtin"] is True
+    assert view["launch"] is False
+    assert view["backend"] == "omlx"
+    assert "MTP built in" in view["disk_note"]
+    assert "card only" in view["disk_note"]
+    assert macos.draft_dir(cfg, model) is None
+    items = {item["id"]: item for item in macos.catalog(cfg, {})}
+    assert items["m"]["launch"] is False and items["m"]["mtp_builtin"] is True
+    try:
+        macos.up(cfg, "m")
+    except macos.MacOSError as exc:
+        assert "start" in str(exc).lower() or "card only" in str(exc).lower()
+    else:
+        raise AssertionError("macos.up should refuse a card-only oMLX entry")

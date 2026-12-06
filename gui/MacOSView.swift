@@ -28,10 +28,16 @@ struct MacOSServer: Codable, Identifiable {
     var format: String? = nil
     var draft_model: String? = nil
     let model_dir: String
-    let draft_dir: String
+    var draft_dir: String? = nil
     let model_on_disk: Bool
     let draft_on_disk: Bool
     let on_disk: Bool
+    var mtp_builtin: Bool? = nil
+    var speculative: String? = nil
+    var launch: Bool? = nil
+    var launch_note: String? = nil
+    var backend: String? = nil
+    var disk_note: String? = nil
     var pid: Int? = nil
     var port_busy: Bool? = nil
     var error: String? = nil
@@ -54,7 +60,19 @@ struct MacOSLogs: Codable, Identifiable {
 enum MacOSFacts {
     static let reservedPort = 8000
 
+    /// Start is only for Splash cards spark-serve can launch. Independent of the draft / on-disk check.
+    static func isLaunchable(_ server: MacOSServer) -> Bool {
+        if server.launch == false { return false }
+        if let backend = server.backend?.lowercased(), backend != "splash" { return false }
+        return true
+    }
+
     static func diskNote(_ server: MacOSServer) -> String {
+        if let note = server.disk_note, !note.isEmpty { return note }
+        if server.mtp_builtin == true {
+            if !server.model_on_disk { return "Weights not on disk yet" }
+            return isLaunchable(server) ? "On disk · MTP built in" : "On disk · MTP built in · card only (oMLX)"
+        }
         if server.on_disk { return "On disk" }
         if !server.model_on_disk && !server.draft_on_disk { return "Not on disk yet" }
         if !server.model_on_disk { return "Weights not on disk yet" }
@@ -62,7 +80,8 @@ enum MacOSFacts {
     }
 
     static func canStart(_ server: MacOSServer) -> Bool {
-        server.port != reservedPort && server.on_disk && server.port_busy != true
+        isLaunchable(server)
+            && server.port != reservedPort && server.on_disk && server.port_busy != true
             && server.phase != "ready" && server.phase != "starting" && server.phase != "busy"
     }
 
@@ -80,6 +99,9 @@ enum MacOSFacts {
     }
 
     static func phaseTitle(_ server: MacOSServer) -> String {
+        if !isLaunchable(server), server.phase == "stopped" || server.phase.isEmpty {
+            return server.backend?.lowercased() == "omlx" ? "card only (oMLX)" : "card only"
+        }
         switch server.phase {
         case "ready": return "serving"
         case "starting": return "starting"
@@ -91,15 +113,23 @@ enum MacOSFacts {
 
     /// Why Start is off, or nil when it can run. A serving card has no start blocker.
     static func blocker(_ server: MacOSServer) -> String? {
+        if !isLaunchable(server) {
+            return server.launch_note ?? "Card only · oMLX — spark-serve does not start this card"
+        }
         if server.port == reservedPort { return "Port 8000 is oMLX; splash is never started there" }
         if server.phase == "ready" || server.phase == "starting" { return nil }
         if server.phase == "busy" {
-            return server.error ?? "Port \(server.port) is busy with another model"
+            return server.error ?? "Port \(PortFormat.plain(server.port)) is busy with another model"
         }
         if !server.model_on_disk { return "Weights not on disk yet" }
-        if !server.draft_on_disk { return "Draft not on disk yet" }
-        if server.port_busy == true { return "Port \(server.port) is in use; it will not be stopped" }
+        if server.mtp_builtin != true && !server.draft_on_disk { return "Draft not on disk yet" }
+        if server.port_busy == true { return "Port \(PortFormat.plain(server.port)) is in use; it will not be stopped" }
         return nil
+    }
+
+    /// Blockers that are a missing file or a busy port (orange). Card-only is informational (secondary).
+    static func blockerIsError(_ server: MacOSServer) -> Bool {
+        isLaunchable(server) && blocker(server) != nil
     }
 
     static func phaseColor(_ phase: String) -> Color {
@@ -460,7 +490,7 @@ struct MacOSView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Choose a model")
                         .font(.headline)
-                    Text("Each card runs its own splash serve on its own port. Start and Stop affect only that process. Port 8000 is oMLX and is left alone. A card can start once its model and draft directories both exist.")
+                    Text("Each Splash card runs its own splash serve on its own port. Start and Stop affect only that process. Port 8000 is oMLX and is left alone. A Splash card can start once its model and draft directories both exist. A card with built-in MTP has no separate draft. Card-only (oMLX) entries are not started here.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     grid
@@ -499,7 +529,7 @@ struct MacOSView: View {
                     Text("\(host) · splash").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Text("Reserved port \(MacOSFacts.reservedPort) (oMLX) is never started or stopped.")
+            Text(verbatim: "Reserved port \(PortFormat.plain(MacOSFacts.reservedPort)) (oMLX) is never started or stopped.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if store.site == nil {
@@ -539,9 +569,9 @@ struct MacOSView: View {
             } else {
                 Text(server.label).font(.headline)
             }
-            Text(":\(server.port) · \(MacOSFacts.phaseTitle(server)) · \(MacOSFacts.diskNote(server))")
+            Text(verbatim: "\(PortFormat.colon(server.port)) · \(MacOSFacts.phaseTitle(server)) · \(MacOSFacts.diskNote(server))")
                 .font(.caption2)
-                .foregroundStyle(server.phase == "busy" ? Color.orange : (server.on_disk ? Color.secondary : Color.orange))
+                .foregroundStyle(server.phase == "busy" ? Color.orange : (server.on_disk || !MacOSFacts.isLaunchable(server) ? Color.secondary : Color.orange))
                 .padding(.leading, 4)
         }
     }
@@ -560,7 +590,9 @@ struct MacOSView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.model_dir).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
-                    Text(server.draft_dir).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                    if let draft = server.draft_dir, !draft.isEmpty, server.mtp_builtin != true {
+                        Text(draft).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                    }
                 }
                 .foregroundStyle(.secondary)
                 if let url = server.url {
@@ -593,9 +625,23 @@ struct MacOSView: View {
     private func startControl(_ server: MacOSServer) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if server.phase == "ready" || server.phase == "starting" {
-                Label(server.phase == "ready" ? "Serving on :\(server.port)" : "Starting on :\(server.port)…",
-                      systemImage: "checkmark.circle.fill")
+                Label {
+                    Text(verbatim: server.phase == "ready"
+                         ? "Serving on \(PortFormat.colon(server.port))"
+                         : "Starting on \(PortFormat.colon(server.port))…")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                }
                     .foregroundStyle(MacOSFacts.phaseColor(server.phase))
+            } else if !MacOSFacts.isLaunchable(server) {
+                Label {
+                    Text(MacOSFacts.blocker(server) ?? "Card only · oMLX — spark-serve does not start this card")
+                } icon: {
+                    Image(systemName: "doc")
+                }
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .help("This is a catalog card only. macos up would start Splash, which is not how this was tested.")
             } else if server.phase == "busy" {
                 Label(MacOSFacts.blocker(server) ?? "Busy with another model",
                       systemImage: "exclamationmark.triangle.fill")
@@ -607,7 +653,7 @@ struct MacOSView: View {
                     .disabled(store.isBusy || !MacOSFacts.canStart(server))
                 Text(MacOSFacts.blocker(server) ?? " ")
                     .font(.caption2)
-                    .foregroundColor(MacOSFacts.blocker(server) == nil ? .secondary : .orange)
+                    .foregroundColor(MacOSFacts.blockerIsError(server) ? .orange : .secondary)
                     .lineLimit(2)
             }
         }
@@ -695,7 +741,7 @@ struct MacOSMenuSection: View {
             return server.pid == nil ? "✓ \(server.label) (Stop unavailable)" : "✓ \(server.label)"
         }
         if let blocker = MacOSFacts.blocker(server) { return "\(server.label) — \(blocker)" }
-        return "\(server.label) · :\(server.port)"
+        return "\(server.label) · \(PortFormat.colon(server.port))"
     }
 }
 
