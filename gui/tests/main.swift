@@ -21,14 +21,15 @@ func sampleModel(_ id: String, _ label: String) -> ModelEntry {
     ModelEntry(id: id, label: label, aliases: [], served_name: id, ctx: 1, image: "image",
                notes: "", wrapper: "vllm", hermes_provider: "spark", backend: "vllm", topology: "distributed")
 }
-check(ModelFamily.allCases.map(\.rawValue) == ["DeepSeek", "GLM", "Qwen", "MiMo"], "Model columns stay in family order")
+check(ModelFamily.allCases.map(\.rawValue) == ["DeepSeek", "GLM", "Qwen", "Inkling 2 Mini"], "Model columns stay in family order")
 check(ModelFamily.of(sampleModel("ds4", "DeepSeek-V4-Flash")) == .deepSeek, "DeepSeek cards belong in the DeepSeek column")
 check(ModelFamily.of(sampleModel("ds41-exl3", "DeepSeek-v4.1-Flash EXL3")) == .deepSeek, "DeepSeek V4.1 EXL3 belongs in the DeepSeek column")
 check(ModelFamily.of(sampleModel("glm53", "GLM-5.3-Flash NVFP4")) == .glm, "GLM NVFP4 belongs in the GLM column")
 check(ModelFamily.of(sampleModel("glm53-exl3", "GLM-5.3-Flash EXL3")) == .glm, "GLM EXL3 belongs in the GLM column")
 check(ModelFamily.of(sampleModel("glm53-tensorfold", "GLM-5.3-Flash EXL3 TensorFold")) == .glm, "GLM TensorFold belongs in the GLM column")
 check(ModelFamily.of(sampleModel("qwen38-dual", "Qwen3.8-Flash-Next NVFP4 dual Spark")) == .qwen, "Qwen cards belong in the Qwen column")
-check(ModelFamily.of(sampleModel("mimo26", "MiMo-V2.6-Flash-RL")) == .mimo, "MiMo cards belong in the MiMo column")
+check(ModelFamily.of(sampleModel("inkling-2-mini-maxkv", "Inkling 2 Mini NVFP4 max KV BF16 (1M)")) == .inkling, "Inkling cards get their own column right of Qwen")
+check(ModelFamily.of(sampleModel("mimo26", "MiMo-V2.6-Flash-RL")) == nil, "MiMo has no DGX column (removed 2026-11-29); a MiMo card would fall to Other")
 check(ModelCardFacts.quantTier(bits: 2.9, scope: "all") == .aggressive, "Sub-4-bit quantization is flagged as aggressive")
 check(ModelCardFacts.quantTier(bits: 2.9, scope: "experts") == .aggressive, "Sub-4-bit experts are still aggressive")
 check(ModelCardFacts.quantTier(bits: 4, scope: "all") == .wholeModel, "Whole-model 4-bit is distinguished")
@@ -44,6 +45,8 @@ check(ModelCardFacts.cardOnlyHelp(cardOnly).contains("does not start or stop it"
 check(sampleModel("x", "X").launch == nil, "Older CLI output stays launchable")
 let batchEntry = try decoder.decode(ModelEntry.self, from: Data(#"{"id":"pika-h3-flex","label":"Pika H3 Flex","aliases":[],"served_name":"","ctx":0,"image":"","notes":"","wrapper":"batch","hermes_provider":"spark","backend":"batch","topology":"single","launch":true,"home_host":"sparktwo","home_node":"worker","batch":{"resolutions":["480p","768p"],"aspects":["16:9","9:16"],"duration_min":5,"duration_max":15,"default_resolution":"480p","default_aspect":"16:9","default_duration":5,"default_seed":42,"expected_minutes":20}}"#.utf8))
 check(batchEntry.batch?.duration_max == 15 && batchEntry.home_node == "worker", "Batch form decodes")
+check(batchEntry.startsOn("worker") && !batchEntry.startsOn("head"), "A home_node card starts only on its home Spark")
+check(sampleModel("x", "X").startsOn("head") && sampleModel("x", "X").startsOn("worker"), "An unpinned card starts on either Spark")
 let running = try decoder.decode(BatchJobView.self, from: Data(#"{"id":"20261105-210000","model":"pika-h3-flex","label":"Pika","host":"sparktwo","output":"~/o.mp4","previous":"qwen","launched_at":0,"job":{"phase":"running","started_at":0}}"#.utf8))
 check(BatchFacts.isActive(running), "A running job is active")
 check(BatchFacts.title(running, now: 600) == "Pika: rendering on sparktwo · 10 min", "Running title shows minutes")
@@ -227,6 +230,16 @@ let lemon = svcStore.choices(engine: "lemonade")[0]
 check(svcStore.blocker(lemon, on: "two")?.hasPrefix("Always-on llm.service, embed.service here") == true, "A pinned box offers no halo-ctl start")
 check(svcStore.blocker(lemon, on: "one") == nil, "The other box stays switchable")
 check(svcStore.blocker(svcChoices[0], on: "one")?.hasPrefix("Always on: systemd runs it on two") == true, "Services are never started")
+var svcHalo = ModelEntry(id: "svc-halogen", label: "Halogen (always on)", aliases: [], served_name: "halogen-x", ctx: 262144, image: "halogen.service",
+                         notes: "", wrapper: "service", hermes_provider: "", backend: "service", topology: "strix-service")
+svcHalo.home_host = "two"; svcHalo.unit = "halogen.service"; svcHalo.covers = ["halogen:halogen-x"]
+svcStore.models = [svcLLM, svcEmbed, svcHalo]
+check(svcStore.choices(engine: "halogen").map(\.id) == ["svc-halogen"] && svcStore.choices(engine: "halogen")[0].engine == "service",
+      "An always-on card that serves a halogen model sits in the Halogen column, still as a service")
+check(!svcStore.choices(engine: "service").map(\.id).contains("svc-halogen"), "It is not shown twice")
+check(StrixFacts.engines.map(\.1) == ["Halogen", "Cluster"], "No Lemonade or vLLM columns")
+check(svcStore.onDisk(svcStore.choices(engine: "service")[1], "two") == nil, "An always-on card without covers has no disk claim")
+svcStore.models = [svcLLM, svcEmbed]
 check(StrixFacts.engineTitle("service") == "Always on" && StrixFacts.columns.last?.0 == "service" && !StrixFacts.engineIDs.contains("service"), "Services are a column, not a halo-ctl engine")
 check(ModelCardFacts.runtimeTitle(wrapper: "service") == "llama.cpp · systemd" && ModelCardFacts.sparkTitle(topology: "strix-service") == "Strix Halo", "Service cards name their runtime and box kind")
 check(ModelCardFacts.outputTitle(svcEmbed.outputs!) == "Makes embeddings", "The embedding card says what it makes")
@@ -284,3 +297,55 @@ check(MacOSFacts.blocker(busy)?.contains("another model") == true && MacOSFacts.
 macosStore.apply(MacOSSite(machine: macosSite.machine, host: "127.0.0.1", reserved_ports: [8000], splash: "splash", models: [busy]))
 check(macosStore.hermesArguments("macos-flint", target: .local) == nil && macosStore.hermesArguments("macos-flint", target: .spark) == nil, "Hermes stays off when another model owns the port")
 print("MacOS Splash smoke passed (ADR 0020).")
+// Best value per joule: one card across the Mac Studio and Mac mini tabs, only from measured power.
+func joulePerf(_ tps: Double, _ watts: Double?, _ tpj: Double?) throws -> ModelPerformance {
+    var o: [String: Any] = ["measured_at": "2026-11-29", "single_stream_tokens_per_second": tps, "single_stream_ttft_seconds": 0.05,
+                            "concurrent_aggregate_tokens_per_second": NSNull()]
+    if let watts { o["watts"] = watts; o["power_source"] = "macmon all_power (CPU+GPU+ANE)" }
+    if let tpj { o["tokens_per_joule"] = tpj }
+    return try decoder.decode(ModelPerformance.self, from: data(o))
+}
+var studioA = sampleModel("macos-a", "A"); studioA.performance = try joulePerf(303, 57.3, 5.29)
+var studioB = sampleModel("macos-b", "B"); studioB.performance = try joulePerf(145, 58.0, 2.49)
+var miniC = sampleModel("macmini-c", "C"); miniC.performance = try joulePerf(82, nil, nil)
+var noPower = sampleModel("macos-d", "D"); noPower.performance = try joulePerf(900, nil, 9.9)
+let unmeasuredJ = sampleModel("macos-e", "E")
+check(studioA.performance?.watts == 57.3 && studioA.performance?.tokens_per_joule == 5.29, "Power fields decode from measured-performance rows")
+check(JouleFacts.bestID([studioB, miniC, studioA, noPower, unmeasuredJ]) == "macos-a", "The highest tokens per joule across both Mac tabs wins")
+check(JouleFacts.bestID([miniC, noPower, unmeasuredJ]) == nil, "No measured watts means no per-joule badge")
+check(JouleFacts.bestID([]) == nil, "An empty catalog has no per-joule badge")
+check(JouleFacts.tokensPerJoule(noPower.performance) == nil, "tokens_per_joule without watts does not count")
+check(JouleFacts.badgeTitle(studioA.performance!) == "Best per joule · 5.29 tok/J", "The badge names tokens per joule")
+check(JouleFacts.badgeHelp(studioA.performance!).contains("57.3 W") && JouleFacts.badgeHelp(studioA.performance!).contains("CPU+GPU+ANE"), "The badge tooltip names watts and the power source")
+var tieA = sampleModel("macos-t1", "T1"); tieA.performance = try joulePerf(100, 50, 2.0)
+var tieB = sampleModel("macmini-t2", "T2"); tieB.performance = try joulePerf(80, 40, 2.0)
+check(JouleFacts.bestID([tieA, tieB]) == "macos-t1", "A tie keeps a single badge on the first card")
+print("Per-joule badge smoke passed.")
+
+
+// 2026-11-30: Overview counts always-on services; a solo cluster card needs no worker.
+let svcBoxJSON = { (host: String, peer: String, services: String, pinned: String) -> String in
+    #"{"host":"\#(host)","engine":"none","phase":"stopped","model":"","port":null,"engines":{"cluster":"stopped"},"inference":"off","model_id":null,"url":null,"served_context":null,"resources":null,"metrics":null,"available":{"halogen":[],"cluster":[{"id":"q4","label":"Q4"}],"lemonade":[],"vllm":[]},"rpc_worker":"inactive","rpc_clients":0,"role":null,"peer":"\#(peer)","error":null,"services":\#(services),"pinned":\#(pinned)}"#
+}
+let amdServices = #"[{"id":"amd-llm","label":"Flash (always on)","unit":"halogen.service","active":"active","phase":"ready","model":"flash","port":8731,"url":"http://amd:8731/v1","served_context":262144,"outputs":[],"metrics":{"active":0,"queued":0,"kv_pct":44.2,"avg_gen_tps":null,"avg_prompt_tps":null,"last_gen_tps":null,"draft_accept_pct":null}}]"#
+let soloSite = { (msfServices: String, msfPinned: String) throws -> StrixSite in
+    try decoder.decode(StrixSite.self, from: Data(#"{"boxes":[\#(svcBoxJSON("msf", "amd", msfServices, msfPinned)),\#(svcBoxJSON("amd", "msf", amdServices, #"["halogen.service"]"#))],"cluster":null,"master":"msf"}"#.utf8))
+}
+var soloCard = ModelEntry(id: "q-solo", label: "Q4 solo", aliases: [], served_name: "q4", ctx: 131072, image: "cluster",
+                          notes: "", wrapper: "cluster", hermes_provider: "", backend: "cluster", topology: "strix", ctl_id: "q4")
+soloCard.solo = true; soloCard.home_host = "msf"
+let soloStore = StrixStore()
+soloStore.models = [soloCard]
+soloStore.apply(try soloSite("[]", "[]"), at: Date())
+let soloChoice = soloStore.choices(engine: "cluster")[0]
+check(soloStore.isSolo(soloChoice) && soloStore.blocker(soloChoice, on: "msf") == nil, "A solo cluster card starts on its box although the peer is pinned")
+check(soloStore.blocker(soloChoice, on: "amd") == "Runs only on msf", "A solo card is not offered on the other box")
+check(soloStore.consequence(soloChoice, on: "msf") == nil, "A solo start stops nothing on the peer")
+check(soloStore.servingHosts.isEmpty && soloStore.liveServices.map(\.service.id) == ["amd-llm"] && soloStore.anythingServing,
+      "The Overview counts an always-on service as serving")
+check(soloStore.liveServices.first?.service.metrics?.kv_pct == 44.2, "Service metrics decode for the Overview card")
+let inkling = #"[{"id":"msf-inkling","label":"Inkling (always on)","unit":"halogen-inkling.service","active":"active","phase":"ready","model":"inkling-2-mini","port":8732,"url":"http://msf.lan:8732/v1","served_context":524288,"outputs":[]}]"#
+soloStore.apply(try soloSite(inkling, #"["halogen-inkling.service"]"#), at: Date())
+check(soloStore.blocker(soloChoice, on: "msf") == "Always-on halogen-inkling.service here; spark-serve leaves msf alone", "A pinned box blocks the solo card with the reason")
+check(soloStore.liveServices.map(\.host) == ["msf", "amd"] && soloStore.summary(soloStore.box("msf")!) == "Always on · inkling-2-mini", "Both boxes' services show")
+print("Strix always-on Overview and solo cluster smoke passed.")

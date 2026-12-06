@@ -217,3 +217,24 @@ def test_worker_client_selection_changes_only_hermes(monkeypatch):
     assert selected_cfg["cluster"]["lan_url"] == "http://second.lan:8000"
     assert model["hermes_provider"] == "spark-worker"
     controller.switch.assert_not_called()
+
+
+@pytest.mark.parametrize("node", [None, "head", "both"])
+def test_home_node_card_refuses_other_spark_before_any_launch(monkeypatch, node):
+    cfg = config()
+    cfg["models"]["qwen"]["home_node"] = "worker"
+    controller = Mock(); monkeypatch.setattr(cli, "Controller", controller)
+    preflight = Mock(); monkeypatch.setattr(cli, "model_preflight", preflight)
+    with pytest.raises(SystemExit):
+        cli.cmd_up(cfg, "qwen", True, False, True, node=node)
+    controller.assert_not_called()
+    preflight.assert_not_called()
+
+
+def test_home_node_guard_names_the_right_node():
+    cfg = config()
+    model = {**cfg["models"]["qwen"], "home_node": "worker"}
+    with pytest.raises(ControllerError, match=r"home Spark second only.*use --node worker"):
+        cli.home_node_guard(cfg, "qwen", model, "head")
+    cli.home_node_guard(cfg, "qwen", model, "worker")
+    cli.home_node_guard(cfg, "qwen", cfg["models"]["qwen"], "head")

@@ -49,3 +49,11 @@ def test_stop_signals_nothing_without_a_matching_pid(monkeypatch):
     except mini.MacMiniError:
         pass
     assert not any("kill" in c for c in calls)
+
+
+def test_catalog_passes_power_fields_through_for_the_per_joule_badge():
+    perf = {"m1": {"measured_at": "2026-11-29", "single_stream_tokens_per_second": 81.7,
+                   "watts": 20.0, "tokens_per_joule": 4.085, "power_source": "macmon all_power (CPU+GPU+ANE)"}}
+    item = mini.catalog(CFG, perf)[0]
+    assert item["performance"]["watts"] == 20.0 and item["performance"]["tokens_per_joule"] == 4.085
+    assert mini.catalog(CFG, {})[0]["performance"] is None

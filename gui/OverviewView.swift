@@ -105,7 +105,7 @@ struct OverviewView: View {
     @EnvironmentObject var macmini: MacMiniStore
 
     private var macsShown: Bool { macos.configured || macmini.configured }
-    private var strixServing: Bool { strix.configured && !strix.servingHosts.isEmpty }
+    private var strixServing: Bool { strix.configured && strix.anythingServing }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { context in
@@ -159,8 +159,8 @@ struct OverviewView: View {
     }
 
     @ViewBuilder private func sparkContent(now: Date) -> some View {
-        // One card per row; the column sets the width.
-        LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)],
+        // One column per Spark, side by side.
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .top), GridItem(.flexible(), alignment: .top)],
                   alignment: .leading, spacing: 12) {
             ForEach(["head", "worker"], id: \.self) { node in
                 HostResourceCard(
@@ -192,17 +192,22 @@ struct OverviewView: View {
     }
 
     @ViewBuilder private func strixContent(now: Date) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)],
+        // One column per Strix box, side by side.
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: max(1, min(2, strix.boxes.count))),
                   alignment: .leading, spacing: 12) {
             ForEach(strix.boxes, id: \.host) { box in
                 StrixHostCard(store: strix, host: box.host, now: now)
             }
         }
-        SectionSubheader(title: "Serving workloads", detail: "One card per serving box")
+        SectionSubheader(title: "Serving workloads", detail: "One card per serving box or always-on service")
         if strixServing {
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .top)], spacing: 12) {
                 ForEach(strix.servingHosts, id: \.self) { host in
                     StrixWorkloadCard(store: strix, host: host, now: now)
+                }
+                // Always-on systemd services (ADR 0019) serve outside halo-ctl, so the box reads "stopped" to it.
+                ForEach(strix.liveServices, id: \.service.id) { item in
+                    StrixServiceWorkloadCard(store: strix, host: item.host, service: item.service, now: now)
                 }
             }
         } else {

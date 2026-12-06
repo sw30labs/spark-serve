@@ -55,6 +55,39 @@ def splash_script(tmp_path) -> str:
     return str(path)
 
 
+def _live_server_pids() -> frozenset[int]:
+    """Pids of the splash/oMLX processes already running when this module loads, before any test patches."""
+    import subprocess
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    pids = set()
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit() and any(word in command for word in ("splash", "omlx", "server.server")):
+            pids.add(int(pid))
+    return frozenset(pids)
+
+
+LIVE_SERVER_PIDS = _live_server_pids()
+
+
+@pytest.fixture(autouse=True)
+def _never_signal_a_real_server(monkeypatch):
+    """Tests run on the Mac Studio next to real Splash cards (8101-8106) and oMLX (:8000).
+    stop() can adopt a live server that matches a card's port and model, so refuse to
+    signal any splash/oMLX process that was already running before the tests started."""
+    real = macos._signal_group
+
+    def guarded(pid, sig):
+        if pid in LIVE_SERVER_PIDS:
+            raise AssertionError(f"test tried to signal pid {pid}, a server that was running before the tests")
+        return real(pid, sig)
+
+    monkeypatch.setattr(macos, "_signal_group", guarded)
+
+
 @pytest.fixture
 def state(monkeypatch, tmp_path):
     monkeypatch.setenv("SPARK_SERVE_STATE_DIR", str(tmp_path / "state"))
@@ -245,7 +278,7 @@ def _cli():
 
 
 def test_use_selects_a_ready_card_without_moving_spark_blocks(state, tmp_path, monkeypatch):
-    cfg = card(port=8101, model="mlx-community/Qwen3.8-27B-8bit", max_model_len=262144,
+    cfg = card(port=28111, model="test-fixture/Qwen-27B-8bit", max_model_len=262144,
                hermes_supports_vision=True, hermes_provider="splash")
     lay_down(tmp_path, cfg)
     cfg["macos"]["splash"] = splash_script(tmp_path)
@@ -254,7 +287,7 @@ def test_use_selects_a_ready_card_without_moving_spark_blocks(state, tmp_path, m
     try:
         monkeypatch.setattr(
             macos, "_ready",
-            lambda host, port, served: port != 8000 and served == "mlx-community/Qwen3.8-27B-8bit")
+            lambda host, port, served: port != 8000 and served == "test-fixture/Qwen-27B-8bit")
         seen = {}
 
         def patch(*args, **kwargs):
@@ -264,7 +297,7 @@ def test_use_selects_a_ready_card_without_moving_spark_blocks(state, tmp_path, m
 
         result = macos.use({**cfg, "cluster": {"head": "sparkone"}}, "m", "spark", patch)
         model = seen["args"][2]
-        assert model["served_name"] == "mlx-community/Qwen3.8-27B-8bit"
+        assert model["served_name"] == "test-fixture/Qwen-27B-8bit"
         assert model["max_model_len"] == 262144
         assert model["hermes_supports_vision"] is True
         assert model["hermes_provider"] == "splash"
@@ -272,10 +305,10 @@ def test_use_selects_a_ready_card_without_moving_spark_blocks(state, tmp_path, m
         assert seen["kwargs"]["api_key"] is None
         assert seen["kwargs"]["provider_label"] == "Splash on this Mac"
         assert seen["kwargs"]["remote_host"] == "sparkone"
-        assert seen["kwargs"]["base_url"] == "http://127.0.0.1:8101/v1"
+        assert seen["kwargs"]["base_url"] == "http://127.0.0.1:28111/v1"
         assert "8000" not in seen["kwargs"]["base_url"]
-        assert result["provider"] == "splash" and result["port"] == 8101
-        assert result["served"] == "mlx-community/Qwen3.8-27B-8bit"
+        assert result["provider"] == "splash" and result["port"] == 28111
+        assert result["served"] == "test-fixture/Qwen-27B-8bit"
         assert result["hermes_target"] == "spark" and result["hermes_host"] == "sparkone"
         called = []
         monkeypatch.setattr(macos, "_ready", lambda *args: False)
@@ -287,7 +320,7 @@ def test_use_selects_a_ready_card_without_moving_spark_blocks(state, tmp_path, m
 
 
 def test_use_cli_reports_hermes_without_starting_another_process(state, tmp_path, monkeypatch, capsys):
-    cfg = card(port=8104, model="unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0", format="gguf",
+    cfg = card(port=28114, model="test-fixture/Flash-Next-GGUF:Q8_0", format="gguf",
                max_model_len=131072, label="Flash Next")
     lay_down(tmp_path, cfg)
     cfg["macos"]["splash"] = splash_script(tmp_path)
@@ -295,11 +328,19 @@ def test_use_cli_reports_hermes_without_starting_another_process(state, tmp_path
     macos.up(cfg, "m")
     spawned = []
     real_popen = macos.subprocess.Popen
-    monkeypatch.setattr(macos.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+
+    def popen(*a, **k):
+        argv = a[0] if a else k.get("args")
+        if argv and str(argv[0]) == cfg["macos"]["splash"]:
+            spawned.append(a)
+            raise AssertionError("use started another splash process")
+        return real_popen(*a, **k)
+
+    monkeypatch.setattr(macos.subprocess, "Popen", popen)
     try:
         monkeypatch.setattr(
             macos, "_ready",
-            lambda host, port, served: port == 8104 and served == "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0")
+            lambda host, port, served: port == 28114 and served == "test-fixture/Flash-Next-GGUF:Q8_0")
         seen = {}
 
         def patch(cfg, mid, model, skip, **kwargs):
@@ -310,8 +351,8 @@ def test_use_cli_reports_hermes_without_starting_another_process(state, tmp_path
         args = argparse.Namespace(macos_cmd="use", model="qwen", hermes_target="local", json=True)
         assert macos.main(cfg, args, {}, hermes_patch=patch) == 0
         assert spawned == []
-        assert seen["provider"] == "splash" and seen["served"] == "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0"
-        assert seen["ctx"] == 131072 and seen["base_url"] == "http://127.0.0.1:8104/v1"
+        assert seen["provider"] == "splash" and seen["served"] == "test-fixture/Flash-Next-GGUF:Q8_0"
+        assert seen["ctx"] == 131072 and seen["base_url"] == "http://127.0.0.1:28114/v1"
         assert seen["api_key"] is None and seen["remote_host"] is None
         assert seen["provider_label"] == "Splash on this Mac" and seen["move_ds4"] is False
         assert seen["skip"] is False and seen["mid"] == "m"
@@ -320,23 +361,23 @@ def test_use_cli_reports_hermes_without_starting_another_process(state, tmp_path
         events = [json.loads(line) for line in out.splitlines()]
         assert [event["event"] for event in events] == ["hermes", "selected"]
         selected = events[1]
-        assert selected["url"] == "http://127.0.0.1:8104/v1"
-        assert selected["served"] == "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0"
+        assert selected["url"] == "http://127.0.0.1:28114/v1"
+        assert selected["served"] == "test-fixture/Flash-Next-GGUF:Q8_0"
         assert selected["hermes_target"] == "local" and selected["hermes_host"] is None
-        assert selected["host"] == "127.0.0.1" and selected["port"] == 8104
+        assert selected["host"] == "127.0.0.1" and selected["port"] == 28114
     finally:
         monkeypatch.setattr(macos.subprocess, "Popen", real_popen)
         macos.stop(cfg, "m")
 
 
 def test_spark_hermes_target_uses_the_head_and_a_miss_never_patches(state, tmp_path, monkeypatch, capsys):
-    cfg = card(port=8101)
+    cfg = card(port=28111)
     lay_down(tmp_path, cfg)
     cfg["macos"]["splash"] = splash_script(tmp_path)
     monkeypatch.setattr(macos, "_wait_ready", lambda *args: True)
     macos.up(cfg, "m")
     try:
-        monkeypatch.setattr(macos, "_ready", lambda host, port, served: port == 8101)
+        monkeypatch.setattr(macos, "_ready", lambda host, port, served: port == 28111)
         seen = {}
 
         def patch(*args, **kwargs):
@@ -381,11 +422,11 @@ def test_use_refuses_port_8000_without_probing_or_patching(monkeypatch):
 
 
 def test_use_writes_the_same_hermes_keys_as_strix(state, tmp_path, monkeypatch):
-    cfg = card(port=8101, model="mlx-community/Qwen3.8-27B-8bit", max_model_len=262144,
+    cfg = card(port=28111, model="test-fixture/Qwen-27B-8bit", max_model_len=262144,
                hermes_supports_vision=True, hermes_provider="splash", label="Qwen3.8-27B")
     lay_down(tmp_path, cfg)
     flash = dict(cfg["macos"]["models"]["m"], label="Flash Next", aliases=["flash"],
-                 model="unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0", format="gguf", port=8104,
+                 model="test-fixture/Flash-Next-GGUF:Q8_0", format="gguf", port=28114,
                  max_model_len=131072, hermes_supports_vision=False)
     flash["model_dir"] = str(tmp_path / "flash")
     flash["draft_dir"] = str(tmp_path / "flash-draft")
@@ -400,7 +441,7 @@ def test_use_writes_the_same_hermes_keys_as_strix(state, tmp_path, monkeypatch):
         started.append("m")
         macos.up(cfg, "flash")
         started.append("flash")
-        monkeypatch.setattr(macos, "_ready", lambda host, port, served: port in {8101, 8104})
+        monkeypatch.setattr(macos, "_ready", lambda host, port, served: port in {28111, 28114})
         cli = _cli()
         path = tmp_path / "config.yaml"
         original = {
@@ -417,18 +458,18 @@ def test_use_writes_the_same_hermes_keys_as_strix(state, tmp_path, monkeypatch):
         monkeypatch.delenv("SPARK_SERVE_HERMES_KEY", raising=False)
 
         first = macos.use(cfg, "m", "local", cli._hermes_patch)
-        assert first["base_url"] == "http://127.0.0.1:8101/v1"
-        assert first["served"] == "mlx-community/Qwen3.8-27B-8bit"
+        assert first["base_url"] == "http://127.0.0.1:28111/v1"
+        assert first["served"] == "test-fixture/Qwen-27B-8bit"
         actual = yaml.safe_load(path.read_text())
-        assert actual["model"]["default"] == "mlx-community/Qwen3.8-27B-8bit"
+        assert actual["model"]["default"] == "test-fixture/Qwen-27B-8bit"
         assert actual["model"]["provider"] == "splash"
         assert actual["model"]["max_tokens"] == 4096
         block = actual["providers"]["splash"]
-        assert block["base_url"] == "http://127.0.0.1:8101/v1"
-        assert block["default_model"] == "mlx-community/Qwen3.8-27B-8bit"
+        assert block["base_url"] == "http://127.0.0.1:28111/v1"
+        assert block["default_model"] == "test-fixture/Qwen-27B-8bit"
         assert block["api_key"] == "dummy"
         assert block["name"] == "Splash on this Mac"
-        assert block["models"]["mlx-community/Qwen3.8-27B-8bit"] == {
+        assert block["models"]["test-fixture/Qwen-27B-8bit"] == {
             "context_length": 262144, "supports_vision": True,
         }
         assert actual["providers"]["spark"] == original["providers"]["spark"]
@@ -437,16 +478,16 @@ def test_use_writes_the_same_hermes_keys_as_strix(state, tmp_path, monkeypatch):
         assert list(tmp_path.glob(".config.yaml.*")) == []
 
         second = macos.use(cfg, "flash", "local", cli._hermes_patch)
-        assert second["served"] == "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0"
-        assert second["base_url"] == "http://127.0.0.1:8104/v1"
+        assert second["served"] == "test-fixture/Flash-Next-GGUF:Q8_0"
+        assert second["base_url"] == "http://127.0.0.1:28114/v1"
         actual = yaml.safe_load(path.read_text())
-        assert actual["model"]["default"] == "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0"
+        assert actual["model"]["default"] == "test-fixture/Flash-Next-GGUF:Q8_0"
         block = actual["providers"]["splash"]
-        assert block["base_url"] == "http://127.0.0.1:8104/v1"
-        assert block["default_model"] == "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0"
+        assert block["base_url"] == "http://127.0.0.1:28114/v1"
+        assert block["default_model"] == "test-fixture/Flash-Next-GGUF:Q8_0"
         assert block["name"] == "Splash on this Mac"
-        assert block["models"]["mlx-community/Qwen3.8-27B-8bit"]["context_length"] == 262144
-        assert block["models"]["unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0"] == {
+        assert block["models"]["test-fixture/Qwen-27B-8bit"]["context_length"] == 262144
+        assert block["models"]["test-fixture/Flash-Next-GGUF:Q8_0"] == {
             "context_length": 131072, "supports_vision": False,
         }
         assert "8000" not in block["base_url"]

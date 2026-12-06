@@ -446,6 +446,8 @@ class MacOSStore: ObservableObject {
 
 struct MacOSView: View {
     @ObservedObject var store: MacOSStore
+    /// The other Mac tab's store, so the per-joule badge is one card across Mac Studio and Mac mini.
+    @ObservedObject var peer: MacOSStore
     @State private var selected: String?
 
     private var selectedServer: MacOSServer? { selected.flatMap { store.server($0) } }
@@ -526,11 +528,14 @@ struct MacOSView: View {
         .padding(.vertical, 2)
     }
 
+    private var bestPerJouleID: String? { JouleFacts.bestID(store.models + peer.models) }
+
     private func card(_ server: MacOSServer) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if let model = store.models.first(where: { $0.id == server.id }) {
                 ModelCard(model: model, isSelected: selected == server.id,
-                          isCurrent: server.phase == "ready" || server.phase == "starting", showNotes: true)
+                          isCurrent: server.phase == "ready" || server.phase == "starting", showNotes: true,
+                          bestPerJoule: bestPerJouleID == server.id)
             } else {
                 Text(server.label).font(.headline)
             }

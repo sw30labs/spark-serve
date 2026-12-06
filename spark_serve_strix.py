@@ -73,6 +73,13 @@ def hosts(cfg: dict) -> list[str]:
     return list(names)
 
 
+def lan_host(cfg: dict, host: str) -> str:
+    """The name LAN clients use for a box's base URLs: `[strix] lan_hosts` when it maps one, else the SSH alias.
+
+    The Minisforum's SSH alias (strix-minisforum) is not in DNS; its own hostname is amd-halo."""
+    return str((site(cfg).get("lan_hosts") or {}).get(host) or host)
+
+
 def pinned_master(cfg: dict) -> str | None:
     """The box pinned as the cluster's master by `[strix] master`, or None when either may be."""
     pinned = site(cfg).get("master")
@@ -294,14 +301,19 @@ services = []
 for sid, unit, sport, auth in SERVICES:
     item = {"id": sid, "unit": unit, "port": sport, "model": None, "served_context": None,
             "active": sh("systemctl", "--user", "is-active", unit).strip() or "unknown"}
+    listed = {}
     try:
-        item["model"] = json.loads(get("http://127.0.0.1:%%s/v1/models" %% sport, auth))["data"][0].get("id")
+        listed = json.loads(get("http://127.0.0.1:%%s/v1/models" %% sport, auth))["data"][0]
+        item["model"] = listed.get("id")
     except Exception:
         pass
     try:
         item["served_context"] = (json.loads(get("http://127.0.0.1:%%s/props" %% sport, auth)).get("default_generation_settings") or {}).get("n_ctx")
     except Exception:
         pass
+    # Halogen has no /props; its /v1/models entry carries the served context.
+    if not item["served_context"] and isinstance(listed, dict):
+        item["served_context"] = listed.get("max_model_len") or listed.get("context_length")
     item["counters"] = count(get("http://127.0.0.1:%%s/metrics" %% sport, auth))
     services.append(item)
 print(json.dumps({"state": state, "stats": stats, "served_context": served, "counters": count(text),
@@ -341,12 +353,21 @@ def _metrics(engine, stats, counters):
     return out
 
 
-def _available(disk) -> dict | None:
+def retired(cfg: dict) -> set[str]:
+    """`[strix] retired`: `<engine>:<halo-ctl id>` disk copies whose cards were removed.
+
+    They stay on disk until someone deletes them, but are no longer offered: no
+    uncatalogued card in the GUI and no `strix up <engine>:<id>`."""
+    return {str(x) for x in (cfg.get("strix") or {}).get("retired") or []}
+
+
+def _available(disk, hidden: set[str] | frozenset = frozenset()) -> dict | None:
     """halo-ctl's on-disk models per engine, or None when its halo-ctl cannot list them."""
     if not isinstance(disk, dict):
         return None
     return {engine: [{"id": str(m["id"]), "label": str(m.get("label") or m["id"])}
-                     for m in disk.get(engine) or [] if isinstance(m, dict) and m.get("id")]
+                     for m in disk.get(engine) or []
+                     if isinstance(m, dict) and m.get("id") and f"{engine}:{m['id']}" not in hidden]
             for engine in ENGINES}
 
 
@@ -365,7 +386,7 @@ def _service(cfg: dict, host: str, raw: dict) -> dict:
     port = raw.get("port") or model.get("port")
     return {"id": raw.get("id"), "label": model.get("label") or raw.get("id"), "unit": raw.get("unit"),
             "active": active, "phase": phase, "model": served, "port": port,
-            "url": f"http://{host}:{int(port)}/v1" if port else None,
+            "url": f"http://{lan_host(cfg, host)}:{int(port)}/v1" if port else None,
             "served_context": raw.get("served_context"),
             "outputs": list(model.get("outputs") or []),
             "metrics": _metrics(SERVICE, {}, raw.get("counters") or {})}
@@ -389,15 +410,18 @@ def _box(cfg: dict, host: str) -> dict:
             raw = {**raw, "served_context": None, "counters": {}}
             break
     engine, port = state.get("engine"), state.get("port")
+    model_id = _match(cfg, engine, state.get("model")) if engine in ENGINES else None
     return {"host": host, **state,
-            "model_id": _match(cfg, engine, state.get("model")) if engine in ENGINES else None,
-            "url": f"http://{host}:{int(port)}/v1" if engine in ENGINES and port else None,
+            "model_id": model_id,
+            # A solo cluster card runs llama-server on this box alone: no RPC worker on the peer.
+            "solo": bool(engine == "cluster" and (models(cfg).get(model_id) or {}).get("solo")),
+            "url": f"http://{lan_host(cfg, host)}:{int(port)}/v1" if engine in ENGINES and port else None,
             "served_context": raw.get("served_context"),
             "resources": {key: stats.get(key) for key in (
                 "ram_free_gib", "ram_total_gib", "gtt_used_gib", "gtt_total_gib",
                 "busy_pct", "temp_c", "power_w", "last_gen_tps")},
             "metrics": _metrics(engine, stats, raw.get("counters") or {}),
-            "available": _available(raw.get("disk")),
+            "available": _available(raw.get("disk"), retired(cfg)),
             "rpc_worker": raw.get("rpc_worker"), "rpc_clients": raw.get("rpc_clients"),
             "services": svc, "pinned": pinned(cfg, host), "shadowed": shadowed,
             "role": None, "peer": None, "error": None}
@@ -420,7 +444,7 @@ def _pair(boxes: list[dict]) -> dict:
     for master in masters:
         master["role"] = "master"
     for master in masters:
-        worker = by_host.get(master["peer"])
+        worker = None if master.get("solo") else by_host.get(master["peer"])
         if worker and worker["role"] is None:
             worker["role"] = "worker"
     for b in boxes:
@@ -430,7 +454,7 @@ def _pair(boxes: list[dict]) -> dict:
     cluster = None
     if masters:
         m = masters[0]
-        cluster = {"master": m["host"], "worker": m["peer"], "phase": m["phase"], "model_id": m["model_id"],
+        cluster = {"master": m["host"], "worker": None if m.get("solo") else m["peer"], "phase": m["phase"], "model_id": m["model_id"],
                    "url": m["url"], "conflict": len(masters) > 1}
     return {"boxes": boxes, "cluster": cluster}
 
@@ -533,7 +557,13 @@ def up(cfg: dict, name: str, host: str | None = None, emit=None) -> dict:
     if model.get("engine") == SERVICE:
         raise StrixError(f"{model.get('label') or mid} is always on: {model.get('unit')} on {model.get('box')} "
                          "serves it outside halo-ctl, and spark-serve never starts or stops it (ADR 0019)")
-    master = pinned_master(cfg) if model.get("engine") == "cluster" else None
+    solo = bool(model.get("engine") == "cluster" and model.get("solo"))
+    if model.get("box"):
+        # Pinned to one box (e.g. weights only there): never lands on the other.
+        if host not in (None, model["box"]):
+            raise StrixError(f"{model.get('label') or mid} runs only on {model['box']}; start it with --box {model['box']}")
+        host = model["box"]
+    master = pinned_master(cfg) if model.get("engine") == "cluster" and not solo else None
     if master:
         if host not in (None, master):
             raise StrixError(f"the cluster's master is pinned to {master} ([strix] master); start it with --box {master}")
@@ -552,6 +582,13 @@ def up(cfg: dict, name: str, host: str | None = None, emit=None) -> dict:
     disk = (me["available"] or {}).get(engine) if me["available"] is not None else None
     if disk is not None and wanted not in [m["id"] for m in disk]:
         raise StrixError(f"{host} has no {wanted} on disk for {engine}")
+    if engine == "cluster" and solo:
+        if not (me["engine"] == "cluster" and me["phase"] != "stopped" and _reports(model, me["model"])):
+            if me["role"] == "worker":
+                raise StrixError(f"{host} is busy as a cluster worker; stop its master first")
+            emit({"event": "progress", "detail": f"Starting {model['label']} on {host} alone (no RPC worker)"})
+            ssh(host, _command(cfg, "up", "cluster", wanted), timeout=UP_SECONDS)
+        return _wait_ready(cfg, host, model, CLUSTER_READY_SECONDS, emit)
     if engine == "cluster":
         peer = boxes.get(me["peer"])
         if peer is None:
@@ -635,9 +672,11 @@ def connection(cfg: dict, host: str | None = None) -> dict:
         ready = [s for s in me.get("services") or [] if s["phase"] == "ready"]
         if not ready:
             raise StrixError(f"nothing is serving on {host}")
-        # Always-on llama-servers take no key; the first is the catalog's first service on the box.
+        # The first is the catalog's first service on the box. Keyless llama-servers get no key;
+        # a Halogen service (needs_bearer) gets the box's, as halo-ctl engines do.
+        first = models(cfg).get(ready[0]["id"]) or {}
         return {"host": me["host"], "engine": SERVICE, "base_url": ready[0]["url"], "model": ready[0]["model"],
-                "api_key": None, "unit": ready[0]["unit"],
+                "api_key": api_key(cfg, me["host"]) if needs_bearer(first) else None, "unit": ready[0]["unit"],
                 "services": [{"id": s["id"], "label": s["label"], "unit": s["unit"], "model": s["model"],
                               "base_url": s["url"], "outputs": s["outputs"]} for s in ready]}
     model = models(cfg).get(me["model_id"]) or {}
@@ -787,7 +826,10 @@ def catalog(cfg: dict, performance: dict, dates: dict | None = None) -> list[dic
             "served_name": m.get("served_name", ""), "ctx": int(m.get("max_model_len") or 0),
             "image": m.get("engine_model") or m.get("unit") or m.get("engine", ""), "notes": m.get("notes", ""),
             "backend": m.get("engine", ""),
-            "topology": {"cluster": "strix-cluster", SERVICE: "strix-service"}.get(m.get("engine"), "strix"),
+            # A solo cluster card runs llama-server on its own box: one Strix Halo, no RPC worker.
+            "topology": "strix" if m.get("engine") == "cluster" and m.get("solo")
+                        else {"cluster": "strix-cluster", SERVICE: "strix-service"}.get(m.get("engine"), "strix"),
+            "solo": bool(m.get("engine") == "cluster" and m.get("solo")),
             "wrapper": m.get("engine", ""), "hermes_provider": "", "performance": performance.get(mid),
             "quant": m.get("quant"), "quant_bits": m.get("quant_bits"),
             "quant_scope": m.get("quant_scope"), "quant_detail": m.get("quant_detail"),

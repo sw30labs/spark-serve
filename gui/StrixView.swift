@@ -51,6 +51,7 @@ struct StrixService: Codable, Hashable {
     let url: String?
     var served_context: Int? = nil
     var outputs: [String]? = nil
+    var metrics: StrixMetrics? = nil
 
     static func == (a: StrixService, b: StrixService) -> Bool { a.id == b.id && a.phase == b.phase && a.model == b.model }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -274,8 +275,13 @@ final class StrixStore: ObservableObject {
 
     /// Catalog cards, then models on any box's disk that the catalog lacks, for one engine.
     func choices(engine: String) -> [StrixChoice] {
-        let catalog = models.filter { $0.backend == engine }.map {
+        var catalog = models.filter { $0.backend == engine && (engine != "service" || StrixFacts.homeColumn($0) == nil) }.map {
             StrixChoice(id: $0.id, engine: engine, ctlID: $0.ctl_id ?? $0.served_name, label: $0.label, catalogued: true)
+        }
+        // An always-on card that serves this engine's model (covers "<engine>:<its served_name>")
+        // sits in that engine's column; it stays a service choice, so it is never started.
+        catalog += models.filter { StrixFacts.homeColumn($0) == engine }.map {
+            StrixChoice(id: $0.id, engine: "service", ctlID: $0.served_name, label: $0.label, catalogued: true)
         }
         var known = Set(catalog.map(\.ctlID))
         // Disk copies an always-on card stands for (ADR 0019) are not uncatalogued.
@@ -303,12 +309,31 @@ final class StrixStore: ObservableObject {
     /// nil when the box cannot say (no reading, or a halo-ctl without `models`).
     func onDisk(_ choice: StrixChoice, _ host: String) -> Bool? {
         guard let available = box(host)?.available else { return nil }
+        if choice.engine == "service" {
+            // An always-on card is on a box's disk when a copy it covers is; without covers, unknown.
+            let covers = models.first { $0.id == choice.id }?.covers ?? []
+            guard !covers.isEmpty else { return nil }
+            return covers.contains { cover in
+                let parts = cover.split(separator: ":", maxSplits: 1).map(String.init)
+                return parts.count == 2 && (available[parts[0]] ?? []).contains { $0.id == parts[1] }
+            }
+        }
         return (available[choice.engine] ?? []).contains { $0.id == choice.ctlID }
     }
 
     /// The box an always-on card belongs to.
     func serviceBox(_ choice: StrixChoice) -> String? {
         models.first { $0.id == choice.id }?.home_host
+    }
+
+    /// A cluster card that runs llama-server on one box alone: it needs no RPC worker on the peer.
+    func isSolo(_ choice: StrixChoice) -> Bool {
+        choice.engine == "cluster" && models.first { $0.id == choice.id }?.solo == true
+    }
+
+    /// The only box a card may start on (`box` in the catalog), or nil when either may.
+    func homeBox(_ choice: StrixChoice) -> String? {
+        choice.engine == "service" || isSolo(choice) || choice.catalogued ? models.first { $0.id == choice.id }?.home_host : nil
     }
 
     func service(_ choice: StrixChoice, _ host: String) -> StrixService? {
@@ -381,10 +406,14 @@ final class StrixStore: ObservableObject {
             if let s = service(choice, host), s.phase == "mismatch" { return "\(s.unit) answers with \(s.model ?? "another model")" }
             return "Always on: systemd runs it on \(home); spark-serve never starts or stops it"
         }
+        if let home = homeBox(choice), home != host { return "Runs only on \(home)" }
         if b.isPinned { return "Always-on \((b.pinned ?? []).joined(separator: ", ")) here; spark-serve leaves \(host) alone" }
         if onDisk(choice, host) == false { return "Not on \(host)'s disk" }
         if serves(choice, host) { return b.phase == "ready" ? "Serving on \(host)" : "Starting on \(host)" }
-        if choice.engine == "cluster" {
+        if isSolo(choice) {
+            // llama-server on this box alone: the peer and its RPC worker are not involved.
+            if b.isWorker { return "Busy as a cluster worker; stop its master first" }
+        } else if choice.engine == "cluster" {
             guard let peerName = b.peer, let peer = box(peerName) else { return "The cluster needs two boxes" }
             if peer.error != nil { return "\(peerName), its worker, did not answer" }
             if peer.isPinned { return "\(peerName), its worker, runs always-on services" }
@@ -399,7 +428,9 @@ final class StrixStore: ObservableObject {
     func consequence(_ choice: StrixChoice, on host: String) -> String? {
         guard let b = box(host) else { return nil }
         var stops: [String] = []
-        if choice.engine == "cluster" {
+        if isSolo(choice) {
+            if b.isServing { stops.append("\(StrixFacts.engineTitle(b.engine)) on \(host)") }
+        } else if choice.engine == "cluster" {
             if let peerName = b.peer, let peer = box(peerName), peer.isServing {
                 stops.append("\(peer.role == "master" ? "the cluster" : StrixFacts.engineTitle(peer.engine)) on \(peerName)")
             }
@@ -620,8 +651,21 @@ final class StrixStore: ObservableObject {
 }
 
 enum StrixFacts {
-    static let engines = [("halogen", "Halogen"), ("cluster", "Cluster"), ("lemonade", "Lemonade"), ("vllm", "vLLM")]
+    // Lemonade and vLLM columns removed 2026-11-29 (lemond disabled on the Minisforum; no catalog cards).
+    // `strix up lemonade:<id>` / `vllm:<id>` still work from the CLI.
+    static let engines = [("halogen", "Halogen"), ("cluster", "Cluster")]
     static let engineIDs = Set(engines.map(\.0))
+
+    /// The engine column an always-on card belongs in: the one whose model it serves
+    /// (it covers "<engine>:<its served_name>"), or nil for the "Always on" column.
+    static func homeColumn(_ m: ModelEntry) -> String? {
+        guard m.backend == "service" else { return nil }
+        return (m.covers ?? []).compactMap { cover -> String? in
+            let parts = cover.split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, parts[1] == m.served_name, engineIDs.contains(parts[0]) else { return nil }
+            return parts[0]
+        }.first
+    }
     /// The Strix tab's card columns: halo-ctl's engines, then always-on services (ADR 0019).
     static let columns = engines + [("service", "Always on")]
 
@@ -803,8 +847,9 @@ struct StrixView: View {
                     // A pinned master leaves one cluster button; other engines still start on either box.
                     // An always-on card has only its own box.
                     ForEach(store.boxes.filter {
-                        (choice.engine != "cluster" || store.master == nil || $0.host == store.master)
+                        (choice.engine != "cluster" || store.isSolo(choice) || store.master == nil || $0.host == store.master)
                             && (choice.engine != "service" || $0.host == store.serviceBox(choice))
+                            && (store.homeBox(choice) == nil || $0.host == store.homeBox(choice))
                     }, id: \.host) { box in
                         startButton(choice, box.host)
                     }
@@ -850,7 +895,7 @@ struct StrixView: View {
     private func startButton(_ choice: StrixChoice, _ host: String) -> some View {
         let blocker = store.blocker(choice, on: host)
         let consequence = store.consequence(choice, on: host)
-        let title = choice.engine == "cluster" ? "Start with \(host) as master" : "Start on \(host)"
+        let title = choice.engine == "cluster" && !store.isSolo(choice) ? "Start with \(host) as master" : "Start on \(host)"
         return VStack(alignment: .leading, spacing: 4) {
             if store.serves(choice, host) {
                 Label((store.servingPhase(choice, host) == "ready" ? "Serving on \(host)" : "Starting on \(host)…")
@@ -1086,7 +1131,7 @@ struct StrixMenuSection: View {
 
     /// The widget marks the serving model; here a disabled entry also says why, and an enabled one what it stops.
     private func menuTitle(_ choice: StrixChoice, _ host: String) -> String {
-        let role = choice.engine == "cluster" ? " (this box as master)" : ""
+        let role = choice.engine == "cluster" && !store.isSolo(choice) ? " (this box as master)" : ""
         if store.serves(choice, host) { return "✓ " + choice.label + role }
         let note = store.blocker(choice, on: host) ?? store.consequence(choice, on: host)
         return choice.label + role + (note.map { " — \($0)" } ?? "")
@@ -1104,6 +1149,14 @@ extension StrixStore {
 
     /// Boxes with a workload of their own; the cluster's worker shows on its master's card.
     var servingHosts: [String] { boxes.filter(\.isServing).map(\.host) }
+
+    /// Always-on services that are up or coming up (ADR 0019), box by box; halo-ctl does not see them.
+    var liveServices: [(host: String, service: StrixService)] {
+        boxes.filter { $0.error == nil }.flatMap { box in box.liveServices.map { (host: box.host, service: $0) } }
+    }
+
+    /// Anything serving on a Strix box: a halo-ctl engine or an always-on service.
+    var anythingServing: Bool { !servingHosts.isEmpty || !liveServices.isEmpty }
 }
 
 struct StrixHostCard: View {
@@ -1212,6 +1265,49 @@ struct StrixWorkloadCard: View {
                 Text("The cluster's llama-server publishes no counters unless it runs with --metrics; — means not reported.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.15)))
+    }
+}
+
+/// An always-on service (ADR 0019) on the Overview: same frame as a halo-ctl workload card.
+struct StrixServiceWorkloadCard: View {
+    @ObservedObject var store: StrixStore
+    let host: String
+    let service: StrixService
+    let now: Date
+    private var m: StrixMetrics? { service.metrics }
+    private var embeddings: Bool { (service.outputs ?? []).contains("embeddings") }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(service.label).font(.headline).textSelection(.enabled)
+                    Text("\(host) · Always on · \(service.unit)").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                ReadingState(state: store.readingState(host, now: now) == "stale" ? "stale" : service.phase)
+            }
+            if let url = service.url {
+                Text(url).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                MetricTile(title: "Model", value: service.model ?? "—")
+                MetricTile(title: "Context (served)", value: service.served_context.map {
+                    ModelCardFacts.contextTitle(ctx: $0, backend: "service") } ?? "—")
+                    .help("Reported by the running server, not the catalog.")
+                if !embeddings {
+                    MetricTile(title: "Running / waiting", value: "\(MetricFormat.number(m?.active, digits: 0)) / \(MetricFormat.number(m?.queued, digits: 0))")
+                    MetricTile(title: "KV cache", value: MetricFormat.number(m?.kv_pct, suffix: "%"))
+                }
+            }
+            Text(embeddings ? "Embeddings endpoint. systemd keeps it up; spark-serve never starts or stops it."
+                            : "systemd keeps it up; spark-serve never starts or stops it. — means not reported.")
+                .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .topLeading)
