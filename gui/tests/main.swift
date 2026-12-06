@@ -321,6 +321,13 @@ check(JouleFacts.badgeHelp(studioA.performance!).contains("57.3 W") && JouleFact
 var tieA = sampleModel("macos-t1", "T1"); tieA.performance = try joulePerf(100, 50, 2.0)
 var tieB = sampleModel("macmini-t2", "T2"); tieB.performance = try joulePerf(80, 40, 2.0)
 check(JouleFacts.bestID([tieA, tieB]) == "macos-t1", "A tie keeps a single badge on the first card")
+// Every Mac card carries a tokens-per-joule line: the measured value with watts and date, or a dash with the reason.
+check(JouleFacts.cardLine(studioA.performance, cardOnly: false) == "5.29 tok/J · 57.3 W · 2026-11-29", "A measured card shows tok/J, watts and the capture date")
+check(JouleFacts.cardLine(studioB.performance, cardOnly: false).hasPrefix("2.49 tok/J"), "Every measured card shows its own tok/J, not only the best one")
+check(JouleFacts.cardLine(noPower.performance, cardOnly: false).hasPrefix("— tok/J"), "tokens_per_joule without watts shows a dash")
+check(JouleFacts.cardLine(nil, cardOnly: true).contains("oMLX card"), "A card-only entry says why it has no tok/J")
+check(JouleFacts.cardLine(unmeasuredJ.performance, cardOnly: false) == "— tok/J · not measured yet", "An unmeasured served card shows a dash and the reason")
+check(JouleFacts.cardHelp(studioA.performance, cardOnly: false).contains("CPU+GPU+ANE"), "The per-card tooltip names the power source")
 print("Per-joule badge smoke passed.")
 
 
