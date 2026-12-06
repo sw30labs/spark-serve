@@ -146,8 +146,16 @@ struct AppAbout: Codable {
     var catalog_saved: String? = nil
 }
 
+/// TCP ports are digits only (":8107"), never a locale thousands separator (":8,107").
+/// SwiftUI `Text(":\(port)")` uses LocalizedStringKey, which groups integers in en_US.
+enum PortFormat {
+    static func plain(_ port: Int) -> String { String(port) }
+    static func colon(_ port: Int) -> String { ":" + String(port) }
+}
+
 /// Pure formatting for the header and card "Updated" lines; covered by gui/tests.
 enum FreshnessFacts {
+
     private static let isoDay: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

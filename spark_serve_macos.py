@@ -127,8 +127,74 @@ def model_dir(cfg: dict, model: dict) -> str:
     return str(Path(_root(cfg, model)) / repo_name(model["model"]))
 
 
-def draft_dir(cfg: dict, model: dict) -> str:
-    """Local DFlash2 draft. An explicit draft_dir wins; otherwise `<weights_root>/<draft repo>/`."""
+# Catalog values that mean the checkpoint already carries its speculative
+# head (Qwen4 oQ8e-mtp and similar). No separate DFlash2 draft is required.
+BUILTIN_MTP_VALUES = {"mtp-builtin", "builtin-mtp"}
+
+
+def speculative_mode(model: dict) -> str | None:
+    """'mtp-builtin' when the card declares a built-in MTP head, else None."""
+    for key in ("speculative", "draft"):
+        raw = model.get(key)
+        if isinstance(raw, str) and raw.strip().lower() in BUILTIN_MTP_VALUES:
+            return "mtp-builtin"
+    return None
+
+
+def has_builtin_mtp(model: dict) -> bool:
+    return speculative_mode(model) == "mtp-builtin"
+
+
+def requires_draft(model: dict) -> bool:
+    return not has_builtin_mtp(model)
+
+
+def card_backend(model: dict) -> str:
+    raw = model.get("backend") or model.get("wrapper") or "splash"
+    return str(raw).strip().lower() or "splash"
+
+
+def launchable_splash(model: dict) -> bool:
+    """True only when `macos up` may run splash serve for this card."""
+    if model.get("launch", True) is False:
+        return False
+    return card_backend(model) == "splash"
+
+
+def launch_note(model: dict) -> str | None:
+    if launchable_splash(model):
+        return None
+    hint = str(model.get("run_hint") or "").strip()
+    if hint:
+        return hint
+    if card_backend(model) == "omlx":
+        return "Card only · oMLX — spark-serve does not start this card"
+    return "Card only — spark-serve does not start this card"
+
+
+def disk_note(model: dict, weights: bool, draft_ok: bool) -> str:
+    """On-disk label for the CLI and the GUI. Not an error string."""
+    if has_builtin_mtp(model):
+        if not weights:
+            return "Weights not on disk yet"
+        note = "On disk · MTP built in"
+        if not launchable_splash(model):
+            backend = "oMLX" if card_backend(model) == "omlx" else "card only"
+            note += f" · card only ({backend})" if backend == "oMLX" else " · card only"
+        return note
+    if weights and draft_ok:
+        return "On disk"
+    if not weights and not draft_ok:
+        return "Not on disk yet"
+    if not weights:
+        return "Weights not on disk yet"
+    return "Draft not on disk yet"
+
+
+def draft_dir(cfg: dict, model: dict) -> str | None:
+    """Local DFlash2 draft, or None when the card declares built-in MTP."""
+    if has_builtin_mtp(model):
+        return None
     draft = model.get("draft_model")
     if not isinstance(draft, str) or not draft:
         raise MacOSError("a card needs draft_model (the family's DFlash2 repository)")
@@ -164,8 +230,8 @@ def _check_ports(cfg: dict) -> None:
             raise MacOSError(f"[macos.models.{mid}] port {port} is also used by {seen[port]}")
         seen[port] = mid
         repo_name(model.get("model") or "")
-        if not model.get("draft_model"):
-            raise MacOSError(f"[macos.models.{mid}] needs draft_model")
+        if requires_draft(model) and not model.get("draft_model"):
+            raise MacOSError(f"[macos.models.{mid}] needs draft_model (or speculative = \"mtp-builtin\")")
         fmt = model.get("format")
         if fmt not in ("mlx", "gguf"):
             raise MacOSError(f"[macos.models.{mid}] format must be mlx or gguf")
@@ -176,11 +242,20 @@ def serve_argv(cfg: dict, mid: str, binary: str | None = None) -> list[str]:
     _check_ports(cfg)
     model = models(cfg)[mid]
     binary = binary or str(site(cfg).get("splash") or "splash")
+    if not launchable_splash(model):
+        raise MacOSError(
+            f"{mid} is a catalog card only; spark-serve macos does not start it")
+    if not requires_draft(model):
+        raise MacOSError(
+            f"{mid} has built-in MTP and no Splash draft; macos up will not start splash")
+    draft = draft_dir(cfg, model)
+    if not draft:
+        raise MacOSError(f"{mid} needs draft_model")
     argv = [
         binary, "serve",
         "--model", model["model"],
         "--model-dir", model_dir(cfg, model),
-        "--draft-model", draft_dir(cfg, model),
+        "--draft-model", draft,
         "--host", card_host(cfg, model),
         "--port", str(card_port(model, mid)),
     ]
@@ -645,11 +720,12 @@ def _ready(host: str, port: int, served: str) -> bool:
 def _view(cfg: dict, mid: str, model: dict, *, phase: str, pid: int | None,
           port_busy: bool, error: str | None) -> dict:
     target = model_dir(cfg, model)
-    draft = draft_dir(cfg, model)
+    draft = draft_dir(cfg, model) if requires_draft(model) else None
     port = card_port(model, mid)
     host = card_host(cfg, model)
     weights = _on_disk(target)
-    draft_ok = _on_disk(draft)
+    builtin = has_builtin_mtp(model)
+    draft_ok = True if builtin else bool(draft) and _on_disk(draft)
     return {
         "id": mid,
         "label": model.get("label") or mid,
@@ -659,12 +735,19 @@ def _view(cfg: dict, mid: str, model: dict, *, phase: str, pid: int | None,
         "url": f"http://{host}:{port}/v1" if phase in {"ready", "starting"} else None,
         "model": model["model"],
         "format": model.get("format"),
-        "draft_model": model.get("draft_model"),
+        "draft_model": model.get("draft_model") if requires_draft(model) else None,
         "model_dir": target,
-        "draft_dir": draft,
+        # Empty string (not null) so an older GUI that still requires a string can decode.
+        "draft_dir": draft or "",
         "model_on_disk": weights,
         "draft_on_disk": draft_ok,
-        "on_disk": weights and draft_ok,
+        "on_disk": weights if builtin else weights and draft_ok,
+        "mtp_builtin": builtin,
+        "speculative": speculative_mode(model),
+        "launch": launchable_splash(model),
+        "launch_note": launch_note(model),
+        "backend": card_backend(model),
+        "disk_note": disk_note(model, weights, draft_ok),
         "pid": pid,
         "port_busy": port_busy,
         "error": error,
@@ -762,8 +845,12 @@ def _wait_ready(host: str, port: int, served: str, timeout: float, emit) -> bool
 
 
 def _require_weights(cfg: dict, mid: str, model: dict) -> None:
-    target, draft = model_dir(cfg, model), draft_dir(cfg, model)
-    missing = [path for path in (target, draft) if not _on_disk(path)]
+    paths = [model_dir(cfg, model)]
+    if requires_draft(model):
+        draft = draft_dir(cfg, model)
+        if draft:
+            paths.append(draft)
+    missing = [path for path in paths if not _on_disk(path)]
     if missing:
         raise MacOSError(
             f"{model.get('label') or mid} is not on disk yet: {', '.join(missing)}")
@@ -774,6 +861,10 @@ def up(cfg: dict, name: str, emit=None, *, ready_timeout: float = READY_SECONDS)
     emit = emit or (lambda event: None)
     _check_ports(cfg)
     mid, model = resolve(cfg, name)
+    if not launchable_splash(model):
+        raise MacOSError(
+            launch_note(model)
+            or f"{mid} is a catalog card only; spark-serve macos does not start it")
     port = card_port(model, mid)
     host = card_host(cfg, model)
     reserved = reserved_ports(cfg)
@@ -972,10 +1063,15 @@ def catalog(cfg: dict, performance: dict, dates: dict | None = None) -> list[dic
             "ctx": int(model.get("max_model_len") or 0),
             "image": model.get("model") or "",
             "notes": model.get("notes") or "",
-            "backend": "splash",
+            "backend": card_backend(model),
             "topology": "macos",
-            "wrapper": "splash",
-            "hermes_provider": model.get("hermes_provider") or "splash",
+            "wrapper": model.get("wrapper") or card_backend(model),
+            "hermes_provider": model.get("hermes_provider") or (
+                "splash" if card_backend(model) == "splash" else card_backend(model)),
+            "launch": launchable_splash(model),
+            "launch_note": launch_note(model),
+            "mtp_builtin": has_builtin_mtp(model),
+            "speculative": speculative_mode(model),
             "performance": performance.get(mid),
             "quant": model.get("quant"),
             "quant_bits": model.get("quant_bits"),
@@ -1015,8 +1111,13 @@ def main(cfg: dict, args, performance: dict, dates: dict | None = None, hermes_p
                 print(f"{machine['name']} {machine['product']} {machine['chip']} {machine['memory_gb']} GB"
                       f"  reserved ports: {', '.join(str(p) for p in current['reserved_ports'])}")
                 for row in current["models"]:
-                    disk = "on disk" if row["on_disk"] else "not on disk yet"
-                    print(f"{row['id']:<28} :{row['port']:<5} {row['phase']:<9} {disk}  {row['model_dir']}")
+                    launchable = row.get("launch", True)
+                    phase = row["phase"]
+                    if not launchable and phase == "stopped":
+                        phase = "card only"
+                    disk = row.get("disk_note") or (
+                        "on disk" if row["on_disk"] else "not on disk yet")
+                    print(f"{row['id']:<28} :{row['port']:<5} {phase:<9} {disk}  {row['model_dir']}")
         elif args.macos_cmd == "up":
             up(cfg, args.model, emit=_emit_json)
         elif args.macos_cmd == "stop":
