@@ -239,6 +239,8 @@ check(svcStore.choices(engine: "halogen").map(\.id) == ["svc-halogen"] && svcSto
 check(!svcStore.choices(engine: "service").map(\.id).contains("svc-halogen"), "It is not shown twice")
 check(StrixFacts.engines.map(\.1) == ["Halogen", "Cluster"], "No Lemonade or vLLM columns; Cluster stays an engine")
 check(StrixFacts.columns.map(\.1) == ["Halogen", "Always on"], "The Strix tab has no Cluster column")
+check(StrixFacts.menuEngines.map(\.1) == ["Halogen"], "The menu bar has no per-host Cluster submenu")
+check(!StrixFacts.menuEngines.map(\.0).contains("cluster"), "Cluster stays a CLI engine, not a menu-bar submenu")
 check(svcStore.onDisk(svcStore.choices(engine: "service")[1], "two") == nil, "An always-on card without covers has no disk claim")
 svcStore.models = [svcLLM, svcEmbed]
 check(StrixFacts.engineTitle("cluster") == "Cluster" && StrixFacts.engineTitle("service") == "Always on" && StrixFacts.columns.last?.0 == "service" && !StrixFacts.engineIDs.contains("service"), "Services are a column, not a halo-ctl engine; Cluster keeps its title off the tab")
